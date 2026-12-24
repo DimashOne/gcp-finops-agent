@@ -30,6 +30,6 @@ jobs:
         run: |
           docker run -d --name app -p 127.0.0.1:8080:8080 \
             -e FINOPS_IAP_AUDIENCE=/projects/1/locations/europe-west2/services/ci gcp-finops:ci
-          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/healthz
+          curl --retry 15 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/healthz || { docker logs app; exit 1; }
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/mcp)" = 401
