@@ -146,10 +146,10 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 	switch chartType {
 	case "bar", "line":
 		opt["xAxis"] = map[string]any{"type": "category", "data": names, "name": in.XAxisName}
-		opt["yAxis"] = map[string]any{"type": "value", "name": in.YAxisName}
+		opt["yAxis"] = map[string]any{"type": "value", "name": in.YAxisName, "axisLabel": map[string]any{"hideOverlap": true}}
 		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": chartType, "data": values, "smooth": chartType == "line"}}
 	case "horizontal_bar":
-		opt["xAxis"] = map[string]any{"type": "value", "name": in.XAxisName, "nameLocation": "middle", "nameGap": 32}
+		opt["xAxis"] = map[string]any{"type": "value", "name": in.XAxisName, "nameLocation": "middle", "nameGap": 32, "axisLabel": map[string]any{"hideOverlap": true}}
 		opt["yAxis"] = map[string]any{"type": "category", "data": names, "inverse": true, "axisLabel": map[string]any{"interval": 0}}
 		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "bar", "data": values}}
 	case "pie":

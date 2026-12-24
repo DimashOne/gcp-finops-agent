@@ -62,10 +62,6 @@
       grid-template-columns: minmax(0, 1fr) 340px;
       min-height: 0;
     }
-    @media (max-width: 960px) {
-      .layout { grid-template-columns: minmax(0, 1fr); }
-      .evidence { display: none; }
-    }
     .chat-col {
       display: flex;
       flex-direction: column;
@@ -118,6 +114,7 @@
       width: 100%;
       flex-shrink: 0;
       overflow-x: auto; /* wide tables scroll inside the message */
+      overflow-wrap: anywhere;
       margin: 0 auto;
       padding: 14px 16px;
       border-radius: 12px;
@@ -143,6 +140,8 @@
       padding: 6px 10px;
       text-align: left;
     }
+    .msg th, .msg td { overflow-wrap: break-word; } /* keeps numbers whole in narrow columns */
+    .msg td code { overflow-wrap: anywhere; }
     .msg th { background: var(--panel-2); }
     .msg pre {
       background: #090e1c;
@@ -278,6 +277,10 @@
       word-break: break-word;
       font-size: 11px;
       margin-top: 4px;
+    }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .evidence { display: none; }
     }
   </style>
 </head>
@@ -485,9 +488,10 @@
 
     // Answers can quote resource names and labels written by other people, so raw HTML stays text,
     // images are never loaded (they could send data out), and only web links are clickable.
+    // Line breaks and bold or italic tags without attributes are the only HTML let through.
     marked.use({
       renderer: {
-        html({ text }) { return /^<br\s*\/?>$/i.test(text.trim()) ? '<br>' : escapeHtml(text); },
+        html({ text }) { return /^<(br\s*\/?|\/?(strong|b|em|i))>$/i.test(text.trim()) ? text : escapeHtml(text); },
         // Inside raw <code>, <kbd> or <pre> the parser marks text as already escaped, but it is not.
         text({ tokens, text }) { return tokens ? this.parser.parseInline(tokens) : text.replace(/[<>"']/g, escapeHtml); },
         image({ text }) { return escapeHtml(text); },

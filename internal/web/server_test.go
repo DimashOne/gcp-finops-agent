@@ -132,3 +132,15 @@ func TestSessionsBelongToTheIAPUser(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowScreensHideTheEvidencePanel(t *testing.T) {
+	page, err := os.ReadFile("templates/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.Index(string(page), "\n    .evidence {")
+	hide := strings.Index(string(page), ".evidence { display: none; }")
+	if base < 0 || hide < base {
+		t.Fatal("the rule that hides the panel must come after the panel's base rule, or it has no effect")
+	}
+}
