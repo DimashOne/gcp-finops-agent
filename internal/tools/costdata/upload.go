@@ -3,7 +3,6 @@ package costdata
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,17 +41,22 @@ func field(row map[string]any, name string) any {
 
 func text(row map[string]any, names []string) string {
 	for _, n := range names {
-		switch v := field(row, n).(type) {
-		case nil, map[string]any, []any:
-		case float64:
-			return strconv.FormatFloat(v, 'f', -1, 64) // numeric IDs must not turn into 1e+11
-		default:
-			if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
-				return s
-			}
+		if s := scalarText(field(row, n)); s != "" {
+			return s
 		}
 	}
 	return ""
+}
+
+func scalarText(v any) string {
+	switch v := v.(type) {
+	case nil, map[string]any, []any:
+		return ""
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64) // numeric IDs must not turn into 1e+11
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
 }
 
 func number(v any) (float64, bool) {
@@ -88,10 +92,26 @@ func credits(row map[string]any) float64 {
 	return sum
 }
 
-func rowLabels(row map[string]any) map[string]string {
+type labelColumn struct{ name, key string }
+
+// flatLabelColumns finds columns that hold one label each, such as labels.team or tag_env.
+func flatLabelColumns(columns []string) []labelColumn {
+	var out []labelColumn
+	for _, col := range slices.Sorted(slices.Values(columns)) {
+		for _, p := range labelPrefixes {
+			if k, ok := strings.CutPrefix(col, p); ok && k != "" && !slices.Contains(labelColumns, col) {
+				out = append(out, labelColumn{col, strings.ToLower(k)})
+				break
+			}
+		}
+	}
+	return out
+}
+
+func rowLabels(row map[string]any, flat []labelColumn) map[string]string {
 	out := map[string]string{}
 	set := func(k string, v any) {
-		if s := text(map[string]any{"v": v}, []string{"v"}); strings.TrimSpace(k) != "" && s != "" {
+		if s := scalarText(v); strings.TrimSpace(k) != "" && s != "" {
 			out[k] = s
 		}
 	}
@@ -116,13 +136,8 @@ func rowLabels(row map[string]any) map[string]string {
 			}
 		}
 	}
-	for _, col := range slices.Sorted(maps.Keys(row)) {
-		for _, p := range labelPrefixes {
-			if k, ok := strings.CutPrefix(col, p); ok && k != "" && !slices.Contains(labelColumns, col) {
-				set(strings.ToLower(k), row[col])
-				break
-			}
-		}
+	for _, c := range flat {
+		set(c.key, row[c.name])
 	}
 	// The demo files and some spreadsheets write a placeholder instead of leaving the cell empty.
 	for k, v := range out {
@@ -169,6 +184,7 @@ func fromDataset(ds *uploads.Dataset, costColumn string) (uploadRows, error) {
 	if out.costColumn == "" {
 		return out, fmt.Errorf("%s has no recognized cost column (%s); pass cost_column", ds.Filename, strings.Join(costColumns, ", "))
 	}
+	flat := flatLabelColumns(ds.Columns)
 	for _, r := range ds.Rows {
 		cost, okCost := number(field(r, out.costColumn))
 		day, okDay := rowDay(r)
@@ -182,7 +198,7 @@ func fromDataset(ds *uploads.Dataset, costColumn string) (uploadRows, error) {
 		out.rows = append(out.rows, finops.CostRow{
 			Day: day, Cost: cost, Currency: text(r, currencyColumns), Project: text(r, projectColumns),
 			Service: text(r, serviceColumns), SKU: text(r, skuColumns), Region: text(r, regionColumns),
-			Resource: bigQueryJob.ReplaceAllString(text(r, resourceColumns), "$1/*"), ChargeType: chargeType(text(r, chargeColumns)), Labels: rowLabels(r),
+			Resource: bigQueryJob.ReplaceAllString(text(r, resourceColumns), "$1/*"), ChargeType: chargeType(text(r, chargeColumns)), Labels: rowLabels(r, flat),
 		})
 	}
 	if len(out.rows) == 0 {

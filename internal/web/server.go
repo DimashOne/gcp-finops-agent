@@ -142,10 +142,6 @@ type pageData struct {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
 	_ = s.ensureSessionID(w, r)
 	nonce := rand.Text()
 	// Only the page's own scripts run, even if hostile text gets past the Markdown renderer.
@@ -188,25 +184,25 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	sid := s.ensureSessionID(w, r)
 	r.Body = http.MaxBytesReader(w, r.Body, uploads.MaxUploadBytes+1<<20)
 	if err := r.ParseMultipartForm(uploads.MaxUploadBytes); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid multipart upload: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "invalid multipart upload: "+err.Error())
 		return
 	}
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing form field 'file'"})
+		writeError(w, http.StatusBadRequest, "missing form field 'file'")
 		return
 	}
 	defer file.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(file, uploads.MaxUploadBytes+1))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read upload: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "read upload: "+err.Error())
 		return
 	}
 
 	ds, err := s.Uploads.AddFor(fileOwner(r, sid), sid, hdr.Filename, raw)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, ds)
@@ -218,14 +214,14 @@ func (s *Server) handleLoadDemo(w http.ResponseWriter, r *http.Request) {
 	for _, existing := range s.Uploads.List(sid) {
 		loaded[existing.Filename] = existing
 	}
-	const monthly, daily = "gcp-focus-sample.csv", "gcp-focus-daily-sample.csv"
+	const monthly, daily = demodata.FocusSampleName, demodata.FocusDailySampleName
 	for name, raw := range map[string][]byte{monthly: demodata.FocusSampleCSV, daily: demodata.FocusDailySampleCSV} {
 		if loaded[name] != nil {
 			continue
 		}
 		ds, err := s.Uploads.AddFor(fileOwner(r, sid), sid, name, raw)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		loaded[name] = ds
@@ -257,21 +253,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatBody)).Decode(&req); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the message is too long; upload data as a file"})
+			writeError(w, http.StatusRequestEntityTooLarge, "the message is too long; upload data as a file")
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	prompt := strings.TrimSpace(req.Message)
 	if prompt == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message is required"})
+		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
 
@@ -307,4 +303,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
 }

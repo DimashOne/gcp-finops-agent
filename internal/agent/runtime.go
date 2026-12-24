@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -66,7 +67,6 @@ type TurnEvent struct {
 }
 
 type Runtime struct {
-	Config    Config
 	Pricing   *pricing.Client
 	Uploads   *uploads.Store
 	Artifacts *artifacts.Store
@@ -85,7 +85,6 @@ func NewRuntime(ctx context.Context, cfg Config, uploadStore *uploads.Store, art
 	}
 
 	rt := &Runtime{
-		Config:    cfg,
 		Pricing:   pricing.NewClient(cfg.GCPBillingAPIKey),
 		Uploads:   uploadStore,
 		Artifacts: artifactStore,
@@ -145,162 +144,104 @@ type celOutput struct {
 	Result any `json:"result"`
 }
 
+// toolList collects tools in the order the model sees them, and any errors.
+type toolList struct {
+	tools []tool.Tool
+	err   error
+}
+
+func add[In, Out any](l *toolList, cfg functiontool.Config, handler functiontool.Func[In, Out]) {
+	t, err := functiontool.New(cfg, handler)
+	l.tools, l.err = append(l.tools, t), errors.Join(l.err, err)
+}
+
 func (rt *Runtime) buildTools() ([]tool.Tool, error) {
-	pricingTool, err := functiontool.New(
-		functiontool.Config{
-			Name:        "query_pricing_catalog",
-			Description: "Query live public Google Cloud Billing Catalog API list prices by service, keyword, region, usage type (OnDemand, Preemptible, Commit1Yr, Commit3Yr), and currency.",
-		},
-		func(ctx agent.Context, in pricing.QueryInput) (*pricing.QueryResult, error) {
-			return rt.Pricing.QuerySKUs(ctx, in)
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	var l toolList
+	add(&l, functiontool.Config{Name: "analyze_cost_breakdown", Description: costdata.BreakdownDescription}, func(ctx agent.Context, in costdata.BreakdownInput) (*costdata.BreakdownOutput, error) {
+		return rt.Costs.Breakdown(ctx, ctx.SessionID(), in)
+	})
 
-	uploadTool, err := functiontool.New(
-		functiontool.Config{
-			Name:        "query_uploaded_file",
-			Description: "Inspect schema or filter, group, aggregate, and sort an uploaded CSV, TSV, JSON, XLSX, or Parquet billing/FOCUS dataset in the current session.",
-		},
-		func(ctx agent.Context, in uploads.QueryInput) (*uploads.QueryOutput, error) {
-			return rt.Uploads.Query(ctx.SessionID(), in)
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{Name: "analyze_cost_anomalies", Description: costdata.AnomalyDescription}, func(ctx agent.Context, in costdata.AnomalyInput) (*costdata.AnomalyOutput, error) {
+		return rt.Costs.Anomalies(ctx, ctx.SessionID(), in)
+	})
 
-	celTool, err := functiontool.New(
-		functiontool.Config{
-			Name:        "eval_cel",
-			Description: "Evaluate a sandboxed CEL expression (supports sum(list), avg(list), round2(num), filter, map) for exact FinOps arithmetic over figures or JSON data.",
-		},
-		func(ctx agent.Context, in celInput) (celOutput, error) {
-			var data any
-			if strings.TrimSpace(in.DataJSON) != "" {
-				if err := json.Unmarshal([]byte(in.DataJSON), &data); err != nil {
-					return celOutput{}, fmt.Errorf("invalid data_json: %w", err)
-				}
-			}
-			res, err := query.EvalCEL(ctx, in.Expression, data)
-			if err != nil {
-				return celOutput{}, err
-			}
-			return celOutput{Result: res}, nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{Name: "analyze_cost_allocation", Description: costdata.AllocationDescription}, func(ctx agent.Context, in costdata.AllocationInput) (*costdata.AllocationOutput, error) {
+		return rt.Costs.Allocation(ctx, ctx.SessionID(), in)
+	})
 
-	chartTool, err := functiontool.New(
-		functiontool.Config{
-			Name:        "render_chart",
-			Description: "Render an interactive ECharts visualization (bar, horizontal_bar, line, pie, treemap) attached to the answer.",
-		},
-		func(ctx agent.Context, in artifacts.ChartInput) (map[string]any, error) {
-			art, err := rt.Artifacts.CreateChart(ctx.SessionID(), in)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{
-				"artifact_id": art.ID,
-				"kind":        art.Kind,
-				"title":       art.Description,
-				"rendered":    true,
-			}, nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{
+		Name:        "query_pricing_catalog",
+		Description: "Query live public Google Cloud Billing Catalog API list prices by service, keyword, region, usage type (OnDemand, Preemptible, Commit1Yr, Commit3Yr), and currency.",
+	}, func(ctx agent.Context, in pricing.QueryInput) (*pricing.QueryResult, error) {
+		return rt.Pricing.QuerySKUs(ctx, in)
+	})
 
-	scriptTool, err := functiontool.New(
-		functiontool.Config{
-			Name:        "generate_script",
-			Description: "Package a ready-to-review Terraform (.tf), gcloud bash (.sh), or Kubernetes (.yaml) remediation script for user download. Never executes code.",
-		},
-		func(ctx agent.Context, in artifacts.ScriptInput) (map[string]any, error) {
-			art, err := rt.Artifacts.CreateScript(ctx.SessionID(), in)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{
-				"artifact_id": art.ID,
-				"filename":    art.Filename,
-				"size_bytes":  art.SizeBytes,
-				"note":        "Packaged for download; review before applying.",
-			}, nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{
+		Name:        "query_uploaded_file",
+		Description: "Inspect schema or filter, group, aggregate, and sort an uploaded CSV, TSV, JSON, XLSX, or Parquet billing/FOCUS dataset in the current session.",
+	}, func(ctx agent.Context, in uploads.QueryInput) (*uploads.QueryOutput, error) {
+		return rt.Uploads.Query(ctx.SessionID(), in)
+	})
 
-	reportTool, err := functiontool.New(
-		functiontool.Config{
-			Name:        "generate_data_report",
-			Description: "Generate a downloadable XLSX (with Notes sheet) or CSV FinOps report from structured tables.",
-		},
-		func(ctx agent.Context, in artifacts.ReportInput) (map[string]any, error) {
-			art, err := rt.Artifacts.CreateDataReport(ctx.SessionID(), in)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{
-				"artifact_id": art.ID,
-				"filename":    art.Filename,
-				"size_bytes":  art.SizeBytes,
-			}, nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{
+		Name:        "eval_cel",
+		Description: "Evaluate a sandboxed CEL expression (supports sum(list), avg(list), round2(num), filter, map) for exact FinOps arithmetic over figures or JSON data.",
+	}, func(ctx agent.Context, in celInput) (celOutput, error) {
+		res, err := query.EvalJSON(ctx, in.Expression, in.DataJSON)
+		if err != nil {
+			return celOutput{}, err
+		}
+		return celOutput{Result: res}, nil
+	})
 
-	anomalyTool, err := functiontool.New(
-		functiontool.Config{Name: "analyze_cost_anomalies", Description: costdata.AnomalyDescription},
-		func(ctx agent.Context, in costdata.AnomalyInput) (*costdata.AnomalyOutput, error) {
-			return rt.Costs.Anomalies(ctx, ctx.SessionID(), in)
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{
+		Name:        "render_chart",
+		Description: "Render an interactive ECharts visualization (bar, horizontal_bar, line, pie, treemap) attached to the answer.",
+	}, func(ctx agent.Context, in artifacts.ChartInput) (map[string]any, error) {
+		art, err := rt.Artifacts.CreateChart(ctx.SessionID(), in)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"artifact_id": art.ID,
+			"kind":        art.Kind,
+			"title":       art.Description,
+			"rendered":    true,
+		}, nil
+	})
 
-	allocationTool, err := functiontool.New(
-		functiontool.Config{Name: "analyze_cost_allocation", Description: costdata.AllocationDescription},
-		func(ctx agent.Context, in costdata.AllocationInput) (*costdata.AllocationOutput, error) {
-			return rt.Costs.Allocation(ctx, ctx.SessionID(), in)
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{
+		Name:        "generate_script",
+		Description: "Package a ready-to-review Terraform (.tf), gcloud bash (.sh), or Kubernetes (.yaml) remediation script for user download. Never executes code.",
+	}, func(ctx agent.Context, in artifacts.ScriptInput) (map[string]any, error) {
+		art, err := rt.Artifacts.CreateScript(ctx.SessionID(), in)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"artifact_id": art.ID,
+			"filename":    art.Filename,
+			"size_bytes":  art.SizeBytes,
+			"note":        "Packaged for download; review before applying.",
+		}, nil
+	})
 
-	breakdownTool, err := functiontool.New(
-		functiontool.Config{Name: "analyze_cost_breakdown", Description: costdata.BreakdownDescription},
-		func(ctx agent.Context, in costdata.BreakdownInput) (*costdata.BreakdownOutput, error) {
-			return rt.Costs.Breakdown(ctx, ctx.SessionID(), in)
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	add(&l, functiontool.Config{
+		Name:        "generate_data_report",
+		Description: "Generate a downloadable XLSX (with Notes sheet) or CSV FinOps report from structured tables.",
+	}, func(ctx agent.Context, in artifacts.ReportInput) (map[string]any, error) {
+		art, err := rt.Artifacts.CreateDataReport(ctx.SessionID(), in)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"artifact_id": art.ID,
+			"filename":    art.Filename,
+			"size_bytes":  art.SizeBytes,
+		}, nil
+	})
 
-	return []tool.Tool{
-		breakdownTool,
-		anomalyTool,
-		allocationTool,
-		pricingTool,
-		uploadTool,
-		celTool,
-		chartTool,
-		scriptTool,
-		reportTool,
-	}, nil
+	return l.tools, l.err
 }
 
 // RunTurn streams a single user prompt through ADK and invokes emit for each TurnEvent.
@@ -310,15 +251,14 @@ func (rt *Runtime) RunTurn(ctx context.Context, userID, sessionID, prompt string
 	}
 
 	// Say which billing data exists, so the model does not guess file IDs or ask for an upload.
-	enriched := prompt
-	if len(rt.Uploads.List(sessionID)) == 0 {
+	var enriched string
+	if files := rt.Uploads.List(sessionID); len(files) == 0 {
 		note := "No billing file is uploaded and no live billing export is configured."
 		if rt.Costs.Export != nil {
 			note = "No billing file is uploaded. The live Cloud Billing export is connected: use the analyze_cost_* tools with source bigquery. query_uploaded_file has nothing to read."
 		}
 		enriched = "[Session data]\n" + note + "\n\nUser question:\n" + prompt
-	}
-	if files := rt.Uploads.List(sessionID); len(files) > 0 {
+	} else {
 		var sb strings.Builder
 		sb.WriteString("[Session uploaded files]\n")
 		for _, f := range files {

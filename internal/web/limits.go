@@ -51,7 +51,7 @@ func (q *quota) limit(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if !q.start(user.ID) {
 			w.Header().Set("Retry-After", "60")
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; wait a minute and try again"})
+			writeError(w, http.StatusTooManyRequests, "too many requests; wait a minute and try again")
 			return
 		}
 		defer q.finish(user.ID)

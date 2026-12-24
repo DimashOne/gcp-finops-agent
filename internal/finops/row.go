@@ -4,8 +4,9 @@ package finops
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,7 +37,7 @@ const (
 	StatusUnavailable Status = "unavailable"
 )
 
-const dayLayout = "2006-01-02"
+const dayLayout = time.DateOnly
 
 // ParseDay reads the leading YYYY-MM-DD of a date or timestamp.
 func ParseDay(s string) (time.Time, error) {
@@ -56,11 +57,7 @@ func SingleCurrency(rows []CostRow) (string, error) {
 		}
 	}
 	if len(seen) > 1 {
-		names := make([]string, 0, len(seen))
-		for c := range seen {
-			names = append(names, c)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(seen))
 		return "", fmt.Errorf("rows mix currencies (%s); analyze one currency at a time", strings.Join(names, ", "))
 	}
 	for c := range seen {

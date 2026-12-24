@@ -118,6 +118,7 @@ GROUP BY %s`, strings.Join(sel, ", "), e.Table, where, strings.Join(groups, ", "
 	}
 
 	rows := make([]finops.CostRow, 0, len(res.Rows))
+	labelSets := map[string]map[string]string{} // rows with equal labels share one read-only map
 	for _, r := range res.Rows {
 		day, err := finops.ParseDay(r["day"])
 		if err != nil {
@@ -132,14 +133,19 @@ GROUP BY %s`, strings.Join(sel, ", "), e.Table, where, strings.Join(groups, ", "
 			Resource: r["f_resource"], SKU: r["f_sku"], Project: r["f_project"], Service: r["f_service"], Region: r["f_region"],
 		}
 		if raw := r["f_labels"]; raw != "" {
-			var kv []struct{ Key, Value string }
-			if err := json.Unmarshal([]byte(raw), &kv); err != nil {
-				return nil, nil, fmt.Errorf("decode labels: %w", err)
+			labels, ok := labelSets[raw]
+			if !ok {
+				var kv []struct{ Key, Value string }
+				if err := json.Unmarshal([]byte(raw), &kv); err != nil {
+					return nil, nil, fmt.Errorf("decode labels: %w", err)
+				}
+				labels = make(map[string]string, len(kv))
+				for _, l := range kv {
+					labels[l.Key] = l.Value
+				}
+				labelSets[raw] = labels
 			}
-			row.Labels = make(map[string]string, len(kv))
-			for _, l := range kv {
-				row.Labels[l.Key] = l.Value
-			}
+			row.Labels = labels
 		}
 		rows = append(rows, row)
 	}
