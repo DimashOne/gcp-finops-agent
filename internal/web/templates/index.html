@@ -549,6 +549,7 @@
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n\n');
           buffer = lines.pop();
+          let changed = false;
 
           for (const chunk of lines) {
             const line = chunk.trim();
@@ -556,7 +557,7 @@
             const ev = JSON.parse(line.slice(6));
             if (ev.type === 'delta') {
               accText += ev.text;
-              contentDiv.innerHTML = marked.parse(accText);
+              changed = true;
             } else if (ev.type === 'tool_call') {
               addEvidenceStart(ev);
             } else if (ev.type === 'tool_result') {
@@ -565,10 +566,11 @@
               renderArtifact(botDiv, ev.artifact);
             } else if (ev.type === 'error') {
               accText += `\n\n> **Error:** ${ev.error}`;
-              contentDiv.innerHTML = marked.parse(accText);
+              changed = true;
             }
-            messagesEl.scrollTop = messagesEl.scrollHeight;
           }
+          if (changed) contentDiv.innerHTML = marked.parse(accText);
+          messagesEl.scrollTop = messagesEl.scrollHeight;
         }
       } catch (err) {
         contentDiv.innerHTML = `<span style="color:var(--danger)">Request failed: ${escapeHtml(err.message)}</span>`;

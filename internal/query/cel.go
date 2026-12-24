@@ -8,7 +8,6 @@ import (
 	"math"
 	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,9 +18,6 @@ import (
 )
 
 const (
-	// MaxInlineBytes is the largest payload returned as is. A larger one returns a schema summary
-	// until a CEL expression makes it smaller.
-	MaxInlineBytes = 32 * 1024
 	// DefaultCostLimit bounds CEL runtime evaluation steps to prevent DoS.
 	DefaultCostLimit = 250_000
 
@@ -243,70 +239,13 @@ func copyValue(v any, left *budget, depth int) (any, error) {
 	return v, nil
 }
 
-// ShapeResponse returns payload verbatim if <= MaxInlineBytes, or a compact schema summary
-// instructing the caller to re-query with a CEL expression.
-func ShapeResponse(payload any, celExpr string) (map[string]any, error) {
-	target := payload
-	if celExpr != "" {
-		res, err := EvalCEL(context.Background(), celExpr, payload)
-		if err != nil {
-			return map[string]any{
-				"error":  err.Error(),
-				"schema": InferSchema(payload, 3),
-			}, nil
+// EvalJSON is EvalCEL with the data given as JSON text. Blank text means no data.
+func EvalJSON(ctx context.Context, expr, dataJSON string) (any, error) {
+	var data any
+	if strings.TrimSpace(dataJSON) != "" {
+		if err := json.Unmarshal([]byte(dataJSON), &data); err != nil {
+			return nil, fmt.Errorf("invalid data_json: %w", err)
 		}
-		target = res
 	}
-
-	raw, err := json.Marshal(target)
-	if err != nil {
-		return nil, fmt.Errorf("marshal shaped response: %w", err)
-	}
-	if len(raw) <= MaxInlineBytes {
-		return map[string]any{
-			"cropped": celExpr != "",
-			"bytes":   len(raw),
-			"data":    target,
-		}, nil
-	}
-
-	return map[string]any{
-		"truncated": true,
-		"bytes":     len(raw),
-		"hint":      "Response exceeds 32 KiB. Pass a CEL expression (variable `data`) to filter or aggregate, e.g. `data.items.filter(x, x.cost > 100).map(x, {'name': x.name, 'cost': x.cost})`.",
-		"schema":    InferSchema(target, 3),
-	}, nil
-}
-
-// InferSchema produces a concise structural summary of arbitrary JSON data.
-func InferSchema(v any, depth int) any {
-	if depth <= 0 || v == nil {
-		return fmt.Sprintf("%T", v)
-	}
-	switch x := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := make(map[string]any, len(keys))
-		for _, k := range keys {
-			out[k] = InferSchema(x[k], depth-1)
-		}
-		return out
-	case []any:
-		summary := map[string]any{"type": "array", "length": len(x)}
-		if len(x) > 0 {
-			summary["item_schema"] = InferSchema(x[0], depth-1)
-		}
-		return summary
-	case string:
-		if len(x) > 48 {
-			return fmt.Sprintf("string (e.g. %q...)", x[:48])
-		}
-		return fmt.Sprintf("string (e.g. %q)", x)
-	default:
-		return fmt.Sprintf("%T (%v)", v, v)
-	}
+	return EvalCEL(ctx, expr, data)
 }

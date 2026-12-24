@@ -30,6 +30,7 @@ const (
 	maxResponseBytes = 32 << 20
 	pageRows         = 10000
 	queryTimeout     = 3 * time.Minute
+	pollWait         = 20 * time.Second // one server-side wait for an unfinished job
 )
 
 // ErrTooManyRows means the result exceeds the row cap. A cut-off result would give wrong totals.
@@ -70,8 +71,6 @@ type Client struct {
 	Token    TokenSource
 	// Transport is replaced in tests. The URL policy applies to every transport.
 	Transport http.RoundTripper
-	// PollWait bounds one server-side wait for an unfinished job.
-	PollWait time.Duration
 }
 
 var projectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
@@ -89,7 +88,6 @@ type Param struct {
 type Result struct {
 	Rows           []map[string]string
 	EstimatedBytes int64
-	JobID          string
 }
 
 type apiType struct {
@@ -168,14 +166,10 @@ func (c *Client) Query(ctx context.Context, sql string, params []Param) (*Result
 		return nil, err
 	}
 
-	wait := c.PollWait
-	if wait <= 0 {
-		wait = 20 * time.Second
-	}
 	body := map[string]any{
 		"query": sql, "useLegacySql": false, "maximumBytesBilled": strconv.FormatInt(maxBytes, 10),
 		"parameterMode": "NAMED", "queryParameters": toAPI(params),
-		"timeoutMs": wait.Milliseconds(), "maxResults": pageRows,
+		"timeoutMs": pollWait.Milliseconds(), "maxResults": pageRows,
 	}
 	if c.Location != "" {
 		body["location"] = c.Location
@@ -184,7 +178,7 @@ func (c *Client) Query(ctx context.Context, sql string, params []Param) (*Result
 	if err := c.do(ctx, http.MethodPost, baseURL+c.Project+"/queries", body, &page); err != nil {
 		return nil, err
 	}
-	res := &Result{EstimatedBytes: estimated, JobID: page.JobReference.JobID}
+	res := &Result{EstimatedBytes: estimated}
 	ref := page.JobReference
 
 	for {
@@ -211,7 +205,7 @@ func (c *Client) Query(ctx context.Context, sql string, params []Param) (*Result
 		if ref.JobID == "" {
 			return nil, errors.New("BigQuery returned no job ID for an unfinished query")
 		}
-		q := url.Values{"maxResults": {strconv.Itoa(pageRows)}, "timeoutMs": {strconv.FormatInt(wait.Milliseconds(), 10)}}
+		q := url.Values{"maxResults": {strconv.Itoa(pageRows)}, "timeoutMs": {strconv.FormatInt(pollWait.Milliseconds(), 10)}}
 		if ref.Location != "" {
 			q.Set("location", ref.Location)
 		}

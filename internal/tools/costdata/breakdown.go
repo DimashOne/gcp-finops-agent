@@ -122,7 +122,7 @@ func (s *Service) Breakdown(ctx context.Context, sessionID string, in BreakdownI
 	if in.Compare {
 		first = start.AddDate(0, 0, -length())
 	}
-	kept, inPeriod := rows[:0:0], 0
+	kept, inPeriod := rows[:0], 0 // reuses the memory; only the length of rows is read below
 	for _, r := range rows {
 		if r.Day.Before(first) || r.Day.After(end) {
 			continue

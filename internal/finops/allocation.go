@@ -54,9 +54,11 @@ type AllocationResult struct {
 	Hygiene        []SpellingVariant `json:"label_hygiene"`
 }
 
+var keySeparators = strings.NewReplacer("-", "", "_", "")
+
 // normKey makes cost_center, cost-center and CostCenter the same key.
 func normKey(k string) string {
-	return strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(strings.TrimSpace(k)))
+	return keySeparators.Replace(strings.ToLower(strings.TrimSpace(k)))
 }
 
 func normValue(v string) string { return strings.ToLower(strings.TrimSpace(v)) }

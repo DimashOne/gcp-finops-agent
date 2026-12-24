@@ -317,8 +317,5 @@ func degrade(st finops.Status, data Provenance) finops.Status {
 }
 
 func head[T any](s []T) []T {
-	if len(s) > maxListed {
-		return s[:maxListed]
-	}
-	return s
+	return s[:min(len(s), maxListed)]
 }

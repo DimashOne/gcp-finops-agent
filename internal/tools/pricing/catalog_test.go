@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestQuerySKUsParsesUnitsAndNanosAndFilters(t *testing.T) {
@@ -146,5 +147,51 @@ func TestWholePriceListIsReadOnce(t *testing.T) {
 	}
 	if skuCalls != 2 {
 		t.Errorf("the two pages were read in %d calls, want 2", skuCalls)
+	}
+}
+
+func TestLoadingAPriceListDoesNotBlockCachedOnes(t *testing.T) {
+	loading, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/services/slow/skus" {
+			close(loading) // a second read of the same list would panic here
+			<-release
+		}
+		_, _ = w.Write([]byte(`{"skus":[{"skuId":"a"}]}`))
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, SkipHostPolicy: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, _, err := c.serviceSKUs(ctx, "cached", "USD"); err != nil {
+		t.Fatal(err)
+	}
+
+	slow := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, _, err := c.serviceSKUs(ctx, "slow", "USD")
+			slow <- err
+		}()
+	}
+	<-loading
+	cached := make(chan error, 1)
+	go func() {
+		_, _, err := c.serviceSKUs(ctx, "cached", "USD")
+		cached <- err
+	}()
+	select {
+	case err := <-cached:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a cached list waited for another list to load")
+	}
+	close(release)
+	for range 2 {
+		if err := <-slow; err != nil {
+			t.Error(err)
+		}
 	}
 }

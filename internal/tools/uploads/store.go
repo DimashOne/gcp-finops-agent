@@ -174,11 +174,7 @@ func (s *Store) Query(sessionID string, in QueryInput) (*QueryOutput, error) {
 		return nil, fmt.Errorf("file %q not found in current session", in.FileID)
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(in.Mode))
-	if mode == "" {
-		mode = "query"
-	}
-	if mode == "schema" {
+	if strings.ToLower(strings.TrimSpace(in.Mode)) == "schema" {
 		sampleN := min(5, len(ds.Rows))
 		return &QueryOutput{
 			FileID:           ds.ID,
@@ -289,29 +285,19 @@ func matchesAll(row map[string]any, filters []Filter) bool {
 }
 
 func aggregateRows(rows []map[string]any, groupBy []string, aggs []Aggregation) ([]map[string]any, []string) {
-	type bucket struct {
-		keyVals map[string]any
-		rows    []map[string]any
-	}
-	buckets := make(map[string]*bucket)
+	buckets := map[string][]map[string]any{}
 	var order []string
 
 	for _, r := range rows {
 		var keyParts []string
-		kv := make(map[string]any, len(groupBy))
 		for _, col := range groupBy {
-			v := r[col]
-			kv[col] = v
-			keyParts = append(keyParts, fmt.Sprint(v))
+			keyParts = append(keyParts, fmt.Sprint(r[col]))
 		}
 		key := strings.Join(keyParts, "\x1f")
-		b, ok := buckets[key]
-		if !ok {
-			b = &bucket{keyVals: kv}
-			buckets[key] = b
+		if _, ok := buckets[key]; !ok {
 			order = append(order, key)
 		}
-		b.rows = append(b.rows, r)
+		buckets[key] = append(buckets[key], r)
 	}
 
 	if len(aggs) == 0 {
@@ -335,13 +321,13 @@ func aggregateRows(rows []map[string]any, groupBy []string, aggs []Aggregation) 
 
 	out := make([]map[string]any, 0, len(order))
 	for _, key := range order {
-		b := buckets[key]
+		group := buckets[key]
 		rec := make(map[string]any, len(outCols))
 		for _, col := range groupBy {
-			rec[col] = b.keyVals[col]
+			rec[col] = group[0][col]
 		}
 		for i, a := range aggs {
-			rec[aliases[i]] = computeAgg(b.rows, a)
+			rec[aliases[i]] = computeAgg(group, a)
 		}
 		out = append(out, rec)
 	}

@@ -73,6 +73,21 @@ func protect(addr, iapAudience string, open bool, export *costdata.Export, h htt
 	return netguard.Protect(addr, h), nil
 }
 
+// listenAndServe serves until ctx is done, then gives running requests five seconds to finish.
+func listenAndServe(ctx context.Context, addr string, h http.Handler) error {
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
 func newServeCmd() *cobra.Command {
 	var addr string
 	var open bool
@@ -86,16 +101,7 @@ func newServeCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			cfg := agent.ConfigFromEnv()
-			if provider != "" {
-				cfg.Provider = agent.Provider(provider)
-				if model == "" {
-					cfg.Model = agent.DefaultModel(cfg.Provider)
-				}
-			}
-			if model != "" {
-				cfg.Model = model
-			}
+			cfg := agent.ConfigFromEnv().WithModel(provider, model)
 
 			export, err := liveExport(cfg)
 			if err != nil {
@@ -114,19 +120,6 @@ func newServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			httpSrv := &http.Server{
-				Addr:              addr,
-				Handler:           handler,
-				ReadHeaderTimeout: 10 * time.Second,
-			}
-
-			go func() {
-				<-ctx.Done()
-				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = httpSrv.Shutdown(shutCtx)
-			}()
-
 			fmt.Fprintf(os.Stderr, "GCP FinOps Agent %s listening on http://%s (provider=%s, model=%s, mcp=/mcp)\n",
 				version, addr, cfg.Provider, cfg.Model)
 			if export != nil {
@@ -136,10 +129,7 @@ func newServeCmd() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "Note: %v (UI and upload/demo tools still available)\n", initErr)
 			}
 
-			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				return err
-			}
-			return nil
+			return listenAndServe(ctx, addr, handler)
 		},
 	}
 
@@ -179,22 +169,8 @@ func newMCPCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				httpSrv := &http.Server{
-					Addr:              addr,
-					Handler:           handler,
-					ReadHeaderTimeout: 10 * time.Second,
-				}
-				go func() {
-					<-ctx.Done()
-					shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_ = httpSrv.Shutdown(shutCtx)
-				}()
 				fmt.Fprintf(os.Stderr, "GCP FinOps MCP server listening on http://%s/mcp\n", addr)
-				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					return err
-				}
-				return nil
+				return listenAndServe(ctx, addr, handler)
 			default:
 				return fmt.Errorf("unsupported transport %q (use stdio or http)", transport)
 			}
@@ -221,26 +197,17 @@ func newAskCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			cfg := agent.ConfigFromEnv()
-			if provider != "" {
-				cfg.Provider = agent.Provider(provider)
-				if model == "" {
-					cfg.Model = agent.DefaultModel(cfg.Provider)
-				}
-			}
-			if model != "" {
-				cfg.Model = model
-			}
+			cfg := agent.ConfigFromEnv().WithModel(provider, model)
 
 			uploadStore := uploads.NewStore()
 			artifactStore := artifacts.NewStore()
 			const cliSession = "cli-oneshot"
 
 			if useDemo {
-				if _, err := uploadStore.Add(cliSession, "gcp-focus-sample.csv", demodata.FocusSampleCSV); err != nil {
+				if _, err := uploadStore.Add(cliSession, demodata.FocusSampleName, demodata.FocusSampleCSV); err != nil {
 					return err
 				}
-				if _, err := uploadStore.Add(cliSession, "gcp-focus-daily-sample.csv", demodata.FocusDailySampleCSV); err != nil {
+				if _, err := uploadStore.Add(cliSession, demodata.FocusDailySampleName, demodata.FocusDailySampleCSV); err != nil {
 					return err
 				}
 			}
@@ -289,11 +256,30 @@ func newAskCmd() *cobra.Command {
 	return cmd
 }
 
+const analyzeSession = "cli-analyze"
+
+// runAnalysis prints the result of one analyzer as JSON. in is a pointer because flags are parsed later.
+func runAnalysis[In, Out any](service func() (*costdata.Service, error),
+	analyze func(*costdata.Service, context.Context, string, In) (Out, error), in *In) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		svc, err := service()
+		if err != nil {
+			return err
+		}
+		out, err := analyze(svc, cmd.Context(), analyzeSession, *in)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+}
+
 // newAnalyzeCmd runs the analyzers without a model, for scripts, cron and CI.
 func newAnalyzeCmd() *cobra.Command {
 	var filePath string
 	var useDemo bool
-	const session = "cli-analyze"
 
 	service := func() (*costdata.Service, error) {
 		store := uploads.NewStore()
@@ -302,14 +288,14 @@ func newAnalyzeCmd() *cobra.Command {
 		}
 		switch {
 		case useDemo:
-			_, err := store.Add(session, "gcp-focus-daily-sample.csv", demodata.FocusDailySampleCSV)
+			_, err := store.Add(analyzeSession, demodata.FocusDailySampleName, demodata.FocusDailySampleCSV)
 			return &costdata.Service{Uploads: store}, err
 		case filePath != "":
 			raw, err := os.ReadFile(filePath)
 			if err != nil {
 				return nil, err
 			}
-			_, err = store.Add(session, filePath, raw)
+			_, err = store.Add(analyzeSession, filePath, raw)
 			return &costdata.Service{Uploads: store}, err
 		}
 		export, err := liveExport(agent.ConfigFromEnv())
@@ -321,12 +307,6 @@ func newAnalyzeCmd() *cobra.Command {
 		}
 		return &costdata.Service{Uploads: store, Export: export}, nil
 	}
-	print := func(v any) error {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
-	}
-
 	root := &cobra.Command{Use: "analyze", Short: "Run a deterministic cost analysis without an LLM and print JSON"}
 	root.PersistentFlags().StringVar(&filePath, "file", "", "Billing file (CSV/TSV/JSON/XLSX/Parquet); default is the configured BigQuery export")
 	root.PersistentFlags().BoolVar(&useDemo, "demo", false, "Use the built-in synthetic daily dataset")
@@ -334,17 +314,7 @@ func newAnalyzeCmd() *cobra.Command {
 	var anomalyIn costdata.AnomalyInput
 	anomalies := &cobra.Command{
 		Use: "anomalies", Short: "Find cost spikes on the newest complete day", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			svc, err := service()
-			if err != nil {
-				return err
-			}
-			out, err := svc.Anomalies(cmd.Context(), session, anomalyIn)
-			if err != nil {
-				return err
-			}
-			return print(out)
-		},
+		RunE: runAnalysis(service, (*costdata.Service).Anomalies, &anomalyIn),
 	}
 	anomalies.Flags().StringVar(&anomalyIn.Date, "date", "", "Day to evaluate (YYYY-MM-DD)")
 	anomalies.Flags().StringSliceVar(&anomalyIn.Dimensions, "dimensions", nil, "resource,sku,project,service,region,label:<key>")
@@ -355,17 +325,7 @@ func newAnalyzeCmd() *cobra.Command {
 	var allocationIn costdata.AllocationInput
 	allocation := &cobra.Command{
 		Use: "allocation", Short: "Attribute spend to owners by label", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			svc, err := service()
-			if err != nil {
-				return err
-			}
-			out, err := svc.Allocation(cmd.Context(), session, allocationIn)
-			if err != nil {
-				return err
-			}
-			return print(out)
-		},
+		RunE: runAnalysis(service, (*costdata.Service).Allocation, &allocationIn),
 	}
 	allocation.Flags().StringVar(&allocationIn.LabelKey, "label", "", "Ownership label (default team)")
 	allocation.Flags().IntVar(&allocationIn.Days, "days", 0, "Trailing days, BigQuery only (default 30)")
@@ -374,17 +334,7 @@ func newAnalyzeCmd() *cobra.Command {
 	var breakdownIn costdata.BreakdownInput
 	breakdown := &cobra.Command{
 		Use: "breakdown", Short: "Split spend by service, project, SKU, day or label", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			svc, err := service()
-			if err != nil {
-				return err
-			}
-			out, err := svc.Breakdown(cmd.Context(), session, breakdownIn)
-			if err != nil {
-				return err
-			}
-			return print(out)
-		},
+		RunE: runAnalysis(service, (*costdata.Service).Breakdown, &breakdownIn),
 	}
 	breakdown.Flags().StringSliceVar(&breakdownIn.GroupBy, "by", nil, "One to three of service,project,sku,region,resource,day,month,charge_type,label:<key> (default service)")
 	breakdown.Flags().IntVar(&breakdownIn.Days, "days", 0, "Trailing days (default 30, or the whole file)")

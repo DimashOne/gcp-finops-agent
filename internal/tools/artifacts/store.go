@@ -56,6 +56,13 @@ func NewStore() *Store {
 	return &Store{items: make(map[string]*Artifact)}
 }
 
+func (s *Store) create(a *Artifact) *Artifact {
+	a.ID = string(a.Kind) + "_" + uuid.NewString()[:8]
+	a.SizeBytes = len(a.Data)
+	a.CreatedAt = time.Now().UTC()
+	return s.put(a)
+}
+
 func (s *Store) put(a *Artifact) *Artifact {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,15 +173,12 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 	if err != nil {
 		return nil, err
 	}
-	return s.put(&Artifact{
-		ID:          "chart_" + uuid.NewString()[:8],
+	return s.create(&Artifact{
 		SessionID:   sessionID,
 		Kind:        KindChart,
 		Filename:    safeFilename(in.Title, ".json"),
 		ContentType: "application/json",
 		Description: in.Title,
-		SizeBytes:   len(raw),
-		CreatedAt:   time.Now().UTC(),
 		Data:        raw,
 		ChartOption: opt,
 	}), nil
@@ -207,15 +211,12 @@ func (s *Store) CreateScript(sessionID string, in ScriptInput) (*Artifact, error
 	}
 	fname := safeFilename(base, ext)
 	raw := []byte(in.Content)
-	return s.put(&Artifact{
-		ID:          "script_" + uuid.NewString()[:8],
+	return s.create(&Artifact{
 		SessionID:   sessionID,
 		Kind:        KindScript,
 		Filename:    fname,
 		ContentType: ct,
 		Description: in.Description,
-		SizeBytes:   len(raw),
-		CreatedAt:   time.Now().UTC(),
 		Data:        raw,
 	}), nil
 }
@@ -345,15 +346,12 @@ func (s *Store) CreateDataReport(sessionID string, in ReportInput) (*Artifact, e
 	if base == "" {
 		base = in.Title
 	}
-	return s.put(&Artifact{
-		ID:          "report_" + uuid.NewString()[:8],
+	return s.create(&Artifact{
 		SessionID:   sessionID,
 		Kind:        KindReport,
 		Filename:    safeFilename(base, ext),
 		ContentType: ct,
 		Description: in.Title,
-		SizeBytes:   len(raw),
-		CreatedAt:   time.Now().UTC(),
 		Data:        raw,
 	}), nil
 }

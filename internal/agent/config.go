@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strconv"
@@ -49,31 +50,13 @@ type Config struct {
 	BQLocation   string
 }
 
+func env(name string) string { return strings.TrimSpace(os.Getenv(name)) }
+
 // ConfigFromEnv loads configuration with Gemini as the default provider.
 func ConfigFromEnv() Config {
-	provider := Provider(strings.ToLower(strings.TrimSpace(os.Getenv("FINOPS_PROVIDER"))))
-	if provider == "" {
-		provider = ProviderGemini
-	}
-
-	modelName := strings.TrimSpace(os.Getenv("FINOPS_MODEL"))
-	if modelName == "" {
-		modelName = DefaultModel(provider)
-	}
-
-	googleKey := strings.TrimSpace(os.Getenv("GOOGLE_API_KEY"))
-	if googleKey == "" {
-		googleKey = strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	}
-
-	useVertex := strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")), "true")
-	gcpLocation := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
-	if gcpLocation == "" {
-		gcpLocation = "global"
-	}
-
+	provider := cmp.Or(Provider(strings.ToLower(env("FINOPS_PROVIDER"))), ProviderGemini)
 	bqMax := policy.DefaultBQMaxBytesBilled
-	if raw := strings.TrimSpace(os.Getenv("FINOPS_BQ_MAX_BYTES_BILLED")); raw != "" {
+	if raw := env("FINOPS_BQ_MAX_BYTES_BILLED"); raw != "" {
 		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
 			bqMax = parsed
 		}
@@ -81,23 +64,35 @@ func ConfigFromEnv() Config {
 
 	return Config{
 		Provider:         provider,
-		Model:            modelName,
-		GoogleAPIKey:     googleKey,
-		UseVertexAI:      useVertex,
-		GCPProject:       strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
-		GCPLocation:      gcpLocation,
-		OpenAIAPIKey:     strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
-		OpenAIBaseURL:    strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")),
-		OpenAIAPI:        strings.ToLower(strings.TrimSpace(os.Getenv("FINOPS_OPENAI_API"))),
-		AnthropicAPIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
-		AnthropicBackend: strings.ToLower(strings.TrimSpace(os.Getenv("FINOPS_ANTHROPIC_BACKEND"))),
-		GCPBillingAPIKey: strings.TrimSpace(os.Getenv("GCP_BILLING_API_KEY")),
-		IAPAudience:      strings.TrimSpace(os.Getenv("FINOPS_IAP_AUDIENCE")),
+		Model:            cmp.Or(env("FINOPS_MODEL"), DefaultModel(provider)),
+		GoogleAPIKey:     cmp.Or(env("GOOGLE_API_KEY"), env("GEMINI_API_KEY")),
+		UseVertexAI:      strings.EqualFold(env("GOOGLE_GENAI_USE_VERTEXAI"), "true"),
+		GCPProject:       env("GOOGLE_CLOUD_PROJECT"),
+		GCPLocation:      cmp.Or(env("GOOGLE_CLOUD_LOCATION"), "global"),
+		OpenAIAPIKey:     env("OPENAI_API_KEY"),
+		OpenAIBaseURL:    env("OPENAI_BASE_URL"),
+		OpenAIAPI:        strings.ToLower(env("FINOPS_OPENAI_API")),
+		AnthropicAPIKey:  env("ANTHROPIC_API_KEY"),
+		AnthropicBackend: strings.ToLower(env("FINOPS_ANTHROPIC_BACKEND")),
+		GCPBillingAPIKey: env("GCP_BILLING_API_KEY"),
+		IAPAudience:      env("FINOPS_IAP_AUDIENCE"),
 		BQMaxBytesBilled: bqMax,
-		BillingTable:     strings.TrimSpace(os.Getenv("FINOPS_BILLING_TABLE")),
-		BQJobProject:     strings.TrimSpace(os.Getenv("FINOPS_BQ_PROJECT")),
-		BQLocation:       strings.TrimSpace(os.Getenv("FINOPS_BQ_LOCATION")),
+		BillingTable:     env("FINOPS_BILLING_TABLE"),
+		BQJobProject:     env("FINOPS_BQ_PROJECT"),
+		BQLocation:       env("FINOPS_BQ_LOCATION"),
 	}
+}
+
+// WithModel applies command-line overrides. A new provider without a model gets its default model.
+func (c Config) WithModel(provider, model string) Config {
+	if provider != "" {
+		c.Provider = Provider(provider)
+		c.Model = DefaultModel(c.Provider)
+	}
+	if model != "" {
+		c.Model = model
+	}
+	return c
 }
 
 func DefaultModel(p Provider) string {

@@ -2,6 +2,11 @@ package demodata
 
 import _ "embed"
 
+const (
+	FocusSampleName      = "gcp-focus-sample.csv"
+	FocusDailySampleName = "gcp-focus-daily-sample.csv"
+)
+
 //go:embed gcp-focus-sample.csv
 var FocusSampleCSV []byte
 

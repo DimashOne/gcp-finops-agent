@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -35,9 +34,9 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 
 	pricingClient := pricing.NewClient(billingAPIKey)
 	uploadStore := uploads.NewStore()
-	demoDS, _ := uploadStore.Add(mcpSessionID, "gcp-focus-sample.csv", demodata.FocusSampleCSV)
+	demoDS, _ := uploadStore.Add(mcpSessionID, demodata.FocusSampleName, demodata.FocusSampleCSV)
 
-	_, _ = uploadStore.Add(mcpDailySessionID, "gcp-focus-daily-sample.csv", demodata.FocusDailySampleCSV)
+	_, _ = uploadStore.Add(mcpDailySessionID, demodata.FocusDailySampleName, demodata.FocusDailySampleCSV)
 	costs := &costdata.Service{Uploads: uploadStore, Export: export}
 	// The caller must see synthetic data for what it is, so an unset source prefers the live export.
 	demoNote := " No live export is configured on this server: results describe the built-in synthetic demo data."
@@ -77,10 +76,7 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 		Description: "Query live public Google Cloud Billing Catalog API list prices by service, keyword, region, usage type, and currency.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pricing.QueryInput) (*mcp.CallToolResult, *pricing.QueryResult, error) {
 		res, err := pricingClient.QuerySKUs(ctx, in)
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, res, nil
+		return nil, res, err
 	})
 
 	type celArgs struct {
@@ -94,17 +90,8 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 		Name:        "eval_cel",
 		Description: "Evaluate a deterministic CEL FinOps calculation or filter over JSON data.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in celArgs) (*mcp.CallToolResult, celOut, error) {
-		var data any
-		if strings.TrimSpace(in.DataJSON) != "" {
-			if err := json.Unmarshal([]byte(in.DataJSON), &data); err != nil {
-				return nil, celOut{}, fmt.Errorf("invalid data_json: %w", err)
-			}
-		}
-		res, err := query.EvalCEL(ctx, in.Expression, data)
-		if err != nil {
-			return nil, celOut{}, err
-		}
-		return nil, celOut{Result: res}, nil
+		res, err := query.EvalJSON(ctx, in.Expression, in.DataJSON)
+		return nil, celOut{Result: res}, err
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -116,10 +103,7 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 		}
 		in.FileID = demoDS.ID
 		out, err := uploadStore.Query(mcpSessionID, in)
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, out, nil
+		return nil, out, err
 	})
 
 	type skillArgs struct {

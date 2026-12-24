@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,8 +29,9 @@ type Client struct {
 	// SkipHostPolicy is only for local httptest servers in unit tests.
 	SkipHostPolicy bool
 
-	mu    sync.Mutex
-	lists map[string]priceList
+	loading sync.Mutex // one price list is read at a time, to bound memory
+	mu      sync.Mutex // guards lists; not held during requests
+	lists   map[string]priceList
 }
 
 const (
@@ -132,7 +134,7 @@ func (c *Client) QuerySKUs(ctx context.Context, in QueryInput) (*QueryResult, er
 	for _, sku := range skus {
 		if !containsAll(strings.ToLower(sku.Description), words) ||
 			ut != "" && !strings.EqualFold(sku.UsageType, ut) ||
-			reg != "" && !containsFold(sku.Regions, reg) {
+			reg != "" && !slices.ContainsFunc(sku.Regions, func(r string) bool { return strings.EqualFold(r, reg) }) {
 			continue
 		}
 		total++
@@ -164,10 +166,13 @@ func (c *Client) QuerySKUs(ctx context.Context, in QueryInput) (*QueryResult, er
 // serviceSKUs reads the whole price list of a service, because SKUs come in no useful order: common
 // machine types can be on the last pages. The list is kept for an hour.
 func (c *Client) serviceSKUs(ctx context.Context, serviceID, currency string) ([]SKUPrice, int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	key := serviceID + "/" + currency
-	if hit, ok := c.lists[key]; ok && time.Since(hit.read) < listTTL {
+	if hit, ok := c.cachedList(key); ok {
+		return hit.skus, hit.pages, nil
+	}
+	c.loading.Lock()
+	defer c.loading.Unlock()
+	if hit, ok := c.cachedList(key); ok { // another query read it meanwhile
 		return hit.skus, hit.pages, nil
 	}
 	list := priceList{read: time.Now()}
@@ -192,6 +197,8 @@ func (c *Client) serviceSKUs(ctx context.Context, serviceID, currency string) ([
 			break
 		}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.lists == nil {
 		c.lists = map[string]priceList{}
 	}
@@ -206,6 +213,13 @@ func (c *Client) serviceSKUs(ctx context.Context, serviceID, currency string) ([
 	}
 	c.lists[key] = list
 	return list.skus, list.pages, nil
+}
+
+func (c *Client) cachedList(key string) (priceList, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hit, ok := c.lists[key]
+	return hit, ok && time.Since(hit.read) < listTTL
 }
 
 func containsAll(text string, words []string) bool {
@@ -234,14 +248,12 @@ func (c *Client) findService(ctx context.Context, query string) (*Service, error
 		if err := c.getJSON(ctx, endpoint, &resp); err != nil {
 			return nil, err
 		}
-		for i := range resp.Services {
-			s := resp.Services[i]
+		for _, s := range resp.Services {
 			if strings.EqualFold(s.ServiceID, q) || strings.EqualFold(s.DisplayName, q) {
 				return &s, nil
 			}
 			if partial == nil && strings.Contains(strings.ToLower(s.DisplayName), q) {
-				copySvc := s
-				partial = &copySvc
+				partial = &s
 			}
 		}
 		if resp.NextPageToken == "" {
@@ -310,15 +322,6 @@ func (c *Client) baseURL() string {
 	return DefaultBaseURL
 }
 
-func containsFold(items []string, needle string) bool {
-	for _, it := range items {
-		if strings.EqualFold(it, needle) {
-			return true
-		}
-	}
-	return false
-}
-
 type serviceListResponse struct {
 	Services      []Service `json:"services"`
 	NextPageToken string    `json:"nextPageToken"`
@@ -334,10 +337,9 @@ type rawSKU struct {
 	Description    string   `json:"description"`
 	ServiceRegions []string `json:"serviceRegions"`
 	Category       struct {
-		ServiceDisplayName string `json:"serviceDisplayName"`
-		ResourceFamily     string `json:"resourceFamily"`
-		ResourceGroup      string `json:"resourceGroup"`
-		UsageType          string `json:"usageType"`
+		ResourceFamily string `json:"resourceFamily"`
+		ResourceGroup  string `json:"resourceGroup"`
+		UsageType      string `json:"usageType"`
 	} `json:"category"`
 	PricingInfo []struct {
 		EffectiveTime     string `json:"effectiveTime"`
@@ -346,8 +348,7 @@ type rawSKU struct {
 			UsageUnitDescription string  `json:"usageUnitDescription"`
 			DisplayQuantity      float64 `json:"displayQuantity"`
 			TieredRates          []struct {
-				StartUsageAmount float64 `json:"startUsageAmount"`
-				UnitPrice        struct {
+				UnitPrice struct {
 					CurrencyCode string `json:"currencyCode"`
 					Units        string `json:"units"`
 					Nanos        int64  `json:"nanos"`

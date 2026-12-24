@@ -35,37 +35,6 @@ func TestEvalCELCalculatorAndAggregation(t *testing.T) {
 	}
 }
 
-func TestShapeResponseTruncatesLargePayloads(t *testing.T) {
-	t.Parallel()
-
-	big := make([]any, 0, 500)
-	for i := range 500 {
-		big = append(big, map[string]any{
-			"sku":         strings.Repeat("x", 80),
-			"index":       i,
-			"monthly_usd": float64(i) * 1.5,
-		})
-	}
-	shaped, err := ShapeResponse(map[string]any{"skus": big}, "")
-	if err != nil {
-		t.Fatalf("ShapeResponse failed: %v", err)
-	}
-	if shaped["truncated"] != true {
-		t.Fatalf("expected truncated=true for large payload, got %v", shaped)
-	}
-	if shaped["schema"] == nil {
-		t.Fatal("expected inferred schema on truncated response")
-	}
-
-	cropped, err := ShapeResponse(map[string]any{"skus": big}, "sum(data.skus.map(x, x.monthly_usd))")
-	if err != nil {
-		t.Fatalf("ShapeResponse cropped failed: %v", err)
-	}
-	if cropped["cropped"] != true {
-		t.Fatalf("expected cropped=true, got %v", cropped)
-	}
-}
-
 func TestEvalCELMixesWholeNumbersAndDecimals(t *testing.T) {
 	data := map[string]any{"items": []any{map[string]any{"cost": 1.5}, map[string]any{"cost": 4.0}}}
 	for expr, want := range map[string]any{
