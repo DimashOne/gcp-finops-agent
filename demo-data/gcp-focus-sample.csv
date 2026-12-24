@@ -1,0 +1,31 @@
+ChargePeriodStart,BillingAccountName,SubAccountName,ServiceName,ServiceCategory,ResourceName,RegionName,PricingCategory,EffectiveCost,ListCost,BilledCost,ConsumedQuantity,ConsumedUnit,TagEnv,TagTeam,TagApp
+2026-11-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,gke-prod-pool-n2-std-16,us-central1,Committed,4120.50,6540.00,4120.50,14400,vCPU-hour,prod,platform,api-gateway
+2026-11-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,gke-prod-pool-n2-std-8,us-central1,Standard,2890.00,2890.00,2890.00,9800,vCPU-hour,prod,platform,api-gateway
+2026-11-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,unattached-pd-ssd-legacy-01,us-central1,Standard,425.00,425.00,425.00,2500,GiB-month,prod,legacy,untagged
+2026-11-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,unattached-pd-ssd-legacy-02,europe-west1,Standard,318.75,318.75,318.75,1875,GiB-month,staging,legacy,untagged
+2026-11-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Networking,unused-static-ip-batch,us-central1,Standard,58.40,58.40,58.40,8,IP-month,dev,platform,untagged
+2026-11-01,Acme-GCP-Prod,prod-ai-01,Vertex AI,AI and Machine Learning,gemini-2.5-pro-online,us-central1,Standard,5420.80,5420.80,5420.80,185000000,token,prod,ai-research,doc-copilot
+2026-11-01,Acme-GCP-Prod,prod-ai-01,Vertex AI,AI and Machine Learning,gemini-2.5-flash-online,us-central1,Standard,612.30,612.30,612.30,410000000,token,prod,ai-research,doc-copilot
+2026-11-01,Acme-GCP-Prod,prod-ai-01,Compute Engine,AI and Machine Learning,g2-standard-16-l4-idle-dev,us-central1,Standard,2180.00,2180.00,2180.00,720,GPU-hour,dev,ai-research,notebook-sandbox
+2026-11-01,Acme-GCP-Prod,prod-data-01,BigQuery,Analytics,bq-on-demand-analytics,us-central1,Standard,3840.20,3840.20,3840.20,614,TiB-scanned,prod,data-eng,bi-warehouse
+2026-11-01,Acme-GCP-Prod,prod-data-01,BigQuery,Analytics,bq-active-storage,us-central1,Standard,720.00,720.00,720.00,36000,GiB-month,prod,data-eng,bi-warehouse
+2026-11-01,Acme-GCP-Prod,prod-data-01,Cloud Storage,Storage,acme-raw-logs-multiregion,US,Standard,1690.00,1690.00,1690.00,65000,GiB-month,prod,data-eng,log-archive
+2026-11-01,Acme-GCP-Prod,prod-core-01,Cloud SQL,Databases,sql-prod-orders-ha,us-central1,Committed,1950.00,2910.00,1950.00,720,instance-hour,prod,checkout,orders-db
+2026-11-01,Acme-GCP-Prod,dev-sandbox-01,Cloud SQL,Databases,sql-dev-orders-ha,us-central1,Standard,1820.00,1820.00,1820.00,720,instance-hour,dev,checkout,orders-db
+2026-11-01,Acme-GCP-Prod,dev-sandbox-01,Cloud SQL,Databases,sql-staging-analytics-ha,europe-west1,Standard,1410.00,1410.00,1410.00,720,instance-hour,staging,data-eng,reporting-db
+2026-11-01,Acme-GCP-Prod,prod-core-01,Cloud Run,Compute,checkout-webhooks,us-central1,Standard,342.10,342.10,342.10,4800000,vCPU-second,prod,checkout,webhooks
+2026-11-01,Acme-GCP-Prod,prod-core-01,Cloud Networking,Networking,inter-region-egress-us-eu,us-central1,Standard,1480.60,1480.60,1480.60,18507,GiB,prod,data-eng,replication
+2026-11-01,Acme-GCP-Prod,prod-core-01,Cloud Networking,Networking,internet-egress-premium-tier,us-central1,Standard,960.00,960.00,960.00,8000,GiB,prod,platform,media-delivery
+2026-11-01,Acme-GCP-Prod,prod-core-01,Kubernetes Engine,Compute,gke-autopilot-batch-spot,us-central1,Dynamic,285.40,951.30,285.40,12000,vCPU-hour,prod,data-eng,etl-runner
+2026-12-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,gke-prod-pool-n2-std-16,us-central1,Committed,4150.00,6580.00,4150.00,14500,vCPU-hour,prod,platform,api-gateway
+2026-12-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,gke-prod-pool-n2-std-8,us-central1,Standard,3120.00,3120.00,3120.00,10580,vCPU-hour,prod,platform,api-gateway
+2026-12-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,unattached-pd-ssd-legacy-01,us-central1,Standard,425.00,425.00,425.00,2500,GiB-month,prod,legacy,untagged
+2026-12-01,Acme-GCP-Prod,prod-core-01,Compute Engine,Compute,unattached-pd-ssd-legacy-02,europe-west1,Standard,318.75,318.75,318.75,1875,GiB-month,staging,legacy,untagged
+2026-12-01,Acme-GCP-Prod,prod-ai-01,Vertex AI,AI and Machine Learning,gemini-2.5-pro-online,us-central1,Standard,7890.40,7890.40,7890.40,269000000,token,prod,ai-research,doc-copilot
+2026-12-01,Acme-GCP-Prod,prod-ai-01,Vertex AI,AI and Machine Learning,gemini-2.5-flash-online,us-central1,Standard,695.00,695.00,695.00,465000000,token,prod,ai-research,doc-copilot
+2026-12-01,Acme-GCP-Prod,prod-ai-01,Compute Engine,AI and Machine Learning,g2-standard-16-l4-idle-dev,us-central1,Standard,2180.00,2180.00,2180.00,720,GPU-hour,dev,ai-research,notebook-sandbox
+2026-12-01,Acme-GCP-Prod,prod-data-01,BigQuery,Analytics,bq-on-demand-analytics,us-central1,Standard,4510.00,4510.00,4510.00,721,TiB-scanned,prod,data-eng,bi-warehouse
+2026-12-01,Acme-GCP-Prod,prod-data-01,Cloud Storage,Storage,acme-raw-logs-multiregion,US,Standard,1780.00,1780.00,1780.00,68500,GiB-month,prod,data-eng,log-archive
+2026-12-01,Acme-GCP-Prod,dev-sandbox-01,Cloud SQL,Databases,sql-dev-orders-ha,us-central1,Standard,1820.00,1820.00,1820.00,720,instance-hour,dev,checkout,orders-db
+2026-12-01,Acme-GCP-Prod,prod-core-01,Cloud Networking,Networking,inter-region-egress-us-eu,us-central1,Standard,1610.00,1610.00,1610.00,20125,GiB,prod,data-eng,replication
+2026-12-01,Acme-GCP-Prod,prod-core-01,Cloud Networking,Networking,internet-egress-premium-tier,us-central1,Standard,1050.00,1050.00,1050.00,8750,GiB,prod,platform,media-delivery

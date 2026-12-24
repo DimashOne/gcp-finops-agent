@@ -1,0 +1,98 @@
+package artifacts
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/xuri/excelize/v2"
+)
+
+func TestArtifactStoreChartsScriptsAndReports(t *testing.T) {
+	t.Parallel()
+
+	store := NewStore()
+
+	ch, err := store.CreateChart("sess-a", ChartInput{
+		Type:       "horizontal_bar",
+		Title:      "Top GCP Services",
+		SeriesName: "Monthly USD",
+		Data: []ChartPoint{
+			{Name: "Vertex AI", Value: 7890.4},
+			{Name: "Compute Engine", Value: 7270.0},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateChart failed: %v", err)
+	}
+	if _, ok := store.Get("sess-b", ch.ID); ok {
+		t.Fatal("expected artifact isolation across sessions")
+	}
+
+	sc, err := store.CreateScript("sess-a", ScriptInput{
+		Language:    "terraform",
+		Description: "Add FinOps labels to GKE cluster",
+		Content:     "resource \"google_container_cluster\" \"primary\" {}\n",
+	})
+	if err != nil {
+		t.Fatalf("CreateScript failed: %v", err)
+	}
+	if !strings.HasSuffix(sc.Filename, ".tf") {
+		t.Fatalf("got filename %q, want .tf suffix", sc.Filename)
+	}
+
+	rep, err := store.CreateDataReport("sess-a", ReportInput{
+		Format: "xlsx",
+		Title:  "Monthly Spend Summary",
+		Sheets: []ReportSheet{
+			{
+				Name:    "Services",
+				Notes:   "FOCUS export sample",
+				Columns: []string{"Service", "USD"},
+				Rows:    [][]any{{"Vertex AI", 7890.4}, {"BigQuery", 4510.0}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateDataReport xlsx failed: %v", err)
+	}
+	xl, err := excelize.OpenReader(bytes.NewReader(rep.Data))
+	if err != nil {
+		t.Fatalf("generated xlsx unreadable: %v", err)
+	}
+	defer xl.Close()
+	val, err := xl.GetCellValue("Services", "A2")
+	if err != nil || val != "Vertex AI" {
+		t.Fatalf("got cell A2=%q err=%v, want Vertex AI", val, err)
+	}
+}
+
+func TestCSVReportsHoldNoFormulas(t *testing.T) {
+	art, err := NewStore().CreateDataReport("s", ReportInput{Format: "csv", Sheets: []ReportSheet{{
+		Columns: []string{"=name", "cost"},
+		Rows:    [][]any{{`=HYPERLINK("https://evil.example")`, -5.25}, {"@x", "-7"}, {"-cmd", 1}, {"plain", 2}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "'=name,cost\n\"'=HYPERLINK(\"\"https://evil.example\"\")\",-5.25\n'@x,-7\n'-cmd,1\nplain,2\n"
+	if string(art.Data) != want {
+		t.Errorf("got\n%s\nwant\n%s", art.Data, want)
+	}
+}
+
+func TestOldReportsMakeRoom(t *testing.T) {
+	s := NewStore()
+	var last *Artifact
+	for range maxArtifacts + 5 {
+		last = s.put(&Artifact{ID: uuid.NewString(), SessionID: "s", CreatedAt: time.Now()})
+	}
+	if len(s.items) != maxArtifacts {
+		t.Errorf("%d reports are kept", len(s.items))
+	}
+	if _, ok := s.Get("s", last.ID); !ok {
+		t.Error("the newest report must stay")
+	}
+}

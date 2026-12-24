@@ -1,0 +1,22 @@
+# Binaries
+/bin/
+/dist/
+/gcp-finops
+*.exe
+*.test
+*.out
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+
+# Local state & OS files
+*.db
+*.sqlite
+.DS_Store
+.idea/
+.vscode/
