@@ -12,7 +12,7 @@ require (
 	github.com/xuri/excelize/v2 v2.11.1
 	golang.org/x/time v0.16.0
 	google.golang.org/adk/v2 v2.11.0
-	google.golang.org/genai v1.82.0
+	google.golang.org/genai v1.85.0
 )
 
 require (
