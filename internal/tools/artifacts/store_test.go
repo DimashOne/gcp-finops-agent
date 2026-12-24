@@ -96,3 +96,16 @@ func TestOldReportsMakeRoom(t *testing.T) {
 		t.Error("the newest report must stay")
 	}
 }
+
+func TestValueAxisLabelsDoNotOverlap(t *testing.T) {
+	for chartType, axis := range map[string]string{"bar": "yAxis", "line": "yAxis", "horizontal_bar": "xAxis"} {
+		art, err := NewStore().CreateChart("session", ChartInput{Type: chartType, Data: []ChartPoint{{Name: "a", Value: 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		label, _ := art.ChartOption[axis].(map[string]any)["axisLabel"].(map[string]any)
+		if label["hideOverlap"] != true {
+			t.Errorf("%s: labels on %s can overlap", chartType, axis)
+		}
+	}
+}
