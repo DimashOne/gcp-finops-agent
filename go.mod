@@ -6,7 +6,7 @@ require (
 	cel.dev/cel-go v0.33.4
 	cloud.google.com/go/auth v0.24.8
 	github.com/google/uuid v1.6.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/parquet-go/parquet-go v0.34.0
 	github.com/spf13/cobra v1.10.2
 	github.com/xuri/excelize/v2 v2.11.1
