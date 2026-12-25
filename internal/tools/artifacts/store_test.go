@@ -109,3 +109,19 @@ func TestValueAxisLabelsDoNotOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowPieListsTheNames(t *testing.T) {
+	art, err := NewStore().CreateChart("session", ChartInput{Type: "pie", Data: []ChartPoint{{Name: "a", Value: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := art.ChartOption["media"].([]map[string]any)
+	if len(media) < 2 || media[0]["query"] == nil || media[len(media)-1]["query"] != nil {
+		t.Fatalf("want narrow layouts and then a default one, got %v", media)
+	}
+	for i, show := range map[int]bool{0: true, len(media) - 1: false} {
+		if got := media[i]["option"].(map[string]any)["legend"].(map[string]any)["show"]; got != show {
+			t.Errorf("layout %d: legend shown = %v, want %v", i, got, show)
+		}
+	}
+}

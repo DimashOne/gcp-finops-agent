@@ -161,7 +161,9 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "bar", "data": values}}
 	case "pie":
 		opt["tooltip"] = map[string]any{"trigger": "item"}
-		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "pie", "radius": []string{"40%", "70%"}, "data": pieItems}}
+		opt["legend"] = map[string]any{"show": false}
+		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "pie", "data": pieItems}}
+		opt["media"] = pieLayouts()
 	case "treemap":
 		opt["tooltip"] = map[string]any{"trigger": "item"}
 		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "treemap", "data": pieItems}}
@@ -182,6 +184,40 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 		Data:        raw,
 		ChartOption: opt,
 	}), nil
+}
+
+// pieLayouts puts the names around a wide pie. A narrow one has no room for them, so it gets a list on the right.
+// The entry without a query applies when no other entry matches.
+func pieLayouts() []map[string]any {
+	return []map[string]any{
+		{
+			"query": map[string]any{"maxWidth": 500},
+			"option": map[string]any{
+				"legend": map[string]any{
+					"show": true, "type": "scroll", "orient": "vertical", "left": "50%", "top": "middle",
+					"itemWidth": 12, "itemHeight": 12, "itemGap": 8,
+					"textStyle": map[string]any{"width": 105, "overflow": "break", "fontSize": 11},
+				},
+				"series": []map[string]any{{
+					"center": []string{"24%", "50%"}, "radius": []string{"24%", "48%"}, "minShowLabelAngle": 25, "percentPrecision": 0,
+					"label": map[string]any{"position": "inside", "formatter": "{d}%", "fontSize": 10},
+				}},
+			},
+		},
+		{
+			"query":  map[string]any{"maxWidth": 260},
+			"option": map[string]any{"legend": map[string]any{"textStyle": map[string]any{"width": 75}}},
+		},
+		{
+			"option": map[string]any{
+				"legend": map[string]any{"show": false},
+				"series": []map[string]any{{
+					"center": []string{"50%", "50%"}, "radius": []string{"40%", "70%"}, "minShowLabelAngle": 0,
+					"label": map[string]any{"position": "outside", "formatter": "{b}", "fontSize": 12},
+				}},
+			},
+		},
+	}
 }
 
 type ScriptInput struct {
