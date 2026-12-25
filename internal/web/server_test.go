@@ -93,6 +93,18 @@ func TestPageReadsTheChartFieldTheServerSends(t *testing.T) {
 	}
 }
 
+func TestThePageDrawsTheChartTitle(t *testing.T) {
+	page, err := os.ReadFile("templates/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"const { title, ...option } = art.chart_option;", "heading.textContent = title?.text", "chart.setOption({ ...option,"} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("%q is missing: ECharts cuts long titles on narrow screens", want)
+		}
+	}
+}
+
 func TestStartersMatchTheDataSource(t *testing.T) {
 	for _, export := range []*costdata.Export{nil, {}} {
 		srv, err := NewServer("test", agent.Config{}, nil, nil, nil, nil, export)

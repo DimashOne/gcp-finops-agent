@@ -151,14 +151,18 @@
       border: 1px solid var(--border);
     }
     .chart-box {
-      width: 100%;
-      height: 320px;
       margin-top: 12px;
       background: #0d1428;
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 8px;
     }
+    .chart-title {
+      padding: 4px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .chart-canvas { height: 290px; }
     .artifact-card {
       margin-top: 10px;
       padding: 10px 12px;
@@ -464,9 +468,17 @@
       if (art.kind === 'chart' && art.chart_option) {
         const box = document.createElement('div');
         box.className = 'chart-box';
+        // ECharts does not wrap its own title, so the page draws it.
+        const { title, ...option } = art.chart_option;
+        const heading = document.createElement('div');
+        heading.className = 'chart-title';
+        heading.textContent = title?.text || '';
+        const canvas = document.createElement('div');
+        canvas.className = 'chart-canvas';
+        box.append(heading, canvas);
         parent.appendChild(box);
-        const chart = echarts.init(box, 'dark');
-        chart.setOption({ ...art.chart_option, backgroundColor: 'transparent', grid: { left: 16, right: 80, top: 64, bottom: 44, containLabel: true } });
+        const chart = echarts.init(canvas, 'dark');
+        chart.setOption({ ...option, backgroundColor: 'transparent', grid: { left: 16, right: 80, top: 36, bottom: 44, containLabel: true } });
         window.addEventListener('resize', () => chart.resize());
         return;
       }
