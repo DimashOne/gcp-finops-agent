@@ -2,11 +2,14 @@ package artifacts
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,7 +126,7 @@ type ChartPoint struct {
 }
 
 type ChartInput struct {
-	Type       string       `json:"type" jsonschema:"Chart type: bar, horizontal_bar, line, pie, treemap"`
+	Type       string       `json:"type" jsonschema:"Chart type: bar, horizontal_bar, line, pie, treemap. A pie with more than 9 points shows the 8 largest and adds up the rest as Other"`
 	Title      string       `json:"title" jsonschema:"Short chart title"`
 	SeriesName string       `json:"series_name" jsonschema:"Series label, e.g. 'Monthly Cost (USD)'"`
 	XAxisName  string       `json:"x_axis_name,omitempty"`
@@ -138,11 +141,9 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 	chartType := strings.ToLower(strings.TrimSpace(in.Type))
 	names := make([]string, len(in.Data))
 	values := make([]float64, len(in.Data))
-	pieItems := make([]map[string]any, len(in.Data))
 	for i, pt := range in.Data {
 		names[i] = pt.Name
 		values[i] = pt.Value
-		pieItems[i] = map[string]any{"name": pt.Name, "value": pt.Value}
 	}
 
 	opt := map[string]any{
@@ -162,11 +163,11 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 	case "pie":
 		opt["tooltip"] = map[string]any{"trigger": "item"}
 		opt["legend"] = map[string]any{"show": false}
-		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "pie", "data": pieItems}}
+		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "pie", "data": pieSlices(in.Data)}}
 		opt["media"] = pieLayouts()
 	case "treemap":
 		opt["tooltip"] = map[string]any{"trigger": "item"}
-		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "treemap", "data": pieItems}}
+		opt["series"] = []map[string]any{{"name": in.SeriesName, "type": "treemap", "data": in.Data}}
 	default:
 		return nil, fmt.Errorf("unsupported chart type %q (allowed: bar, horizontal_bar, line, pie, treemap)", in.Type)
 	}
@@ -184,6 +185,40 @@ func (s *Store) CreateChart(sessionID string, in ChartInput) (*Artifact, error) 
 		Data:        raw,
 		ChartOption: opt,
 	}), nil
+}
+
+// maxSlices is the number of colors in the chart theme. After that they repeat.
+const maxSlices = 9
+
+// pieSlices keeps the largest points in their order and adds up the rest, so no color is used twice.
+func pieSlices(data []ChartPoint) []map[string]any {
+	byValue := make([]int, 0, len(data))
+	for i, pt := range data {
+		if name := strings.ToLower(strings.TrimSpace(pt.Name)); name != "other" && !strings.HasPrefix(name, "other ") {
+			byValue = append(byValue, i)
+		}
+	}
+	slices.SortStableFunc(byValue, func(a, b int) int { return cmp.Compare(data[b].Value, data[a].Value) })
+	keep := map[int]bool{}
+	for _, i := range byValue[:min(len(byValue), maxSlices-1)] {
+		keep[i] = true
+	}
+
+	items := make([]map[string]any, 0, maxSlices)
+	other := 0.0
+	for i, pt := range data {
+		if len(data) <= maxSlices || keep[i] {
+			items = append(items, map[string]any{"name": pt.Name, "value": pt.Value})
+		} else {
+			other += pt.Value
+		}
+	}
+	if len(data) > maxSlices {
+		items = append(items, map[string]any{
+			"name": "Other", "value": math.Round(other*1e6) / 1e6, "itemStyle": map[string]any{"color": "#8a94a8"},
+		})
+	}
+	return items
 }
 
 // pieLayouts puts the names around a wide pie. A narrow one has no room for them, so it gets a list on the right.

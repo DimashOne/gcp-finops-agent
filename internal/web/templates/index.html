@@ -31,6 +31,7 @@
     }
     header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       padding: 12px 20px;
@@ -38,9 +39,14 @@
       border-bottom: 1px solid var(--border);
       gap: 12px;
     }
-    .brand {
+    .brand, .status {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .brand {
       gap: 10px;
       font-weight: 700;
       font-size: 16px;
@@ -53,6 +59,10 @@
       background: var(--panel-2);
       border: 1px solid var(--border);
       color: var(--muted);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .badge.ok { color: var(--accent-2); border-color: rgba(52,211,153,.35); }
     .badge.warn { color: var(--warn); border-color: rgba(251,191,36,.4); }
@@ -295,7 +305,7 @@
       <span class="badge">{{.Version}}</span>
       <span class="badge">{{.Provider}} / {{.Model}}</span>
     </div>
-    <div style="display:flex; gap:8px; align-items:center;">
+    <div class="status">
       <span class="badge ok">No-DELETE Guard Active</span>
       {{if .LLMReady}}
         <span class="badge ok">LLM Ready</span>
