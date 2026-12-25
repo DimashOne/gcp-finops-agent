@@ -125,3 +125,21 @@ func TestNarrowPieListsTheNames(t *testing.T) {
 		}
 	}
 }
+
+func TestPieColorsDoNotRepeat(t *testing.T) {
+	data := []ChartPoint{{"Other (22)", 50}, {"a", 1}, {"b", 9}, {"c", 8}, {"d", 7}, {"e", 6}, {"f", 5}, {"g", 4}, {"h", 3}, {"i", 0.5}, {"j", 2}}
+	got := pieSlices(data)
+	var names []string
+	for _, s := range got {
+		names = append(names, s["name"].(string))
+	}
+	if want := "b c d e f g h j Other"; strings.Join(names, " ") != want {
+		t.Errorf("slices = %v, want %s", names, want)
+	}
+	if v := got[len(got)-1]["value"]; v != 51.5 {
+		t.Errorf("Other = %v, want 51.5", v)
+	}
+	if got := pieSlices(data[:maxSlices]); len(got) != maxSlices || got[0]["name"] != "Other (22)" {
+		t.Errorf("a pie with a color for each point must stay as it is, got %v", got)
+	}
+}
