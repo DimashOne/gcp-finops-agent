@@ -23,16 +23,7 @@ func NewLLM(ctx context.Context, cfg Config) (model.LLM, error) {
 
 	switch cfg.Provider {
 	case ProviderGemini:
-		gcfg := &genai.ClientConfig{}
-		if cfg.UseVertexAI {
-			gcfg.Backend = genai.BackendVertexAI
-			gcfg.Project = cfg.GCPProject
-			gcfg.Location = cfg.GCPLocation
-		} else {
-			gcfg.Backend = genai.BackendGeminiAPI
-			gcfg.APIKey = cfg.GoogleAPIKey
-		}
-		return gemini.NewModel(ctx, modelName, gcfg)
+		return gemini.NewModel(ctx, modelName, geminiConfig(cfg))
 
 	case ProviderOpenAI:
 		ocfg := &openaimodel.ClientConfig{
@@ -62,4 +53,19 @@ func NewLLM(ctx context.Context, cfg Config) (model.LLM, error) {
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", cfg.Provider)
 	}
+}
+
+func geminiConfig(cfg Config) *genai.ClientConfig {
+	gcfg := &genai.ClientConfig{}
+	// Without this the SDK does not retry, and one 429 or 5xx ends the whole turn.
+	gcfg.HTTPOptions.RetryOptions = &genai.HTTPRetryOptions{}
+	if cfg.UseVertexAI {
+		gcfg.Backend = genai.BackendVertexAI
+		gcfg.Project = cfg.GCPProject
+		gcfg.Location = cfg.GCPLocation
+	} else {
+		gcfg.Backend = genai.BackendGeminiAPI
+		gcfg.APIKey = cfg.GoogleAPIKey
+	}
+	return gcfg
 }
