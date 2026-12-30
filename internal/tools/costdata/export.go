@@ -107,9 +107,7 @@ FROM `+"`%s`"+`
 WHERE %s
 GROUP BY %s`, strings.Join(sel, ", "), e.Table, where, strings.Join(groups, ", "))
 
-	client := *e.Client
-	client.MaxRows = maxExportRows
-	res, err := client.Query(ctx, sql, params)
+	res, err := e.Client.Query(ctx, sql, params, maxExportRows)
 	if errors.Is(err, bigquery.ErrTooManyRows) {
 		return nil, nil, fmt.Errorf("%w; narrow it with project_ids or broader dimensions such as project and service", err)
 	}

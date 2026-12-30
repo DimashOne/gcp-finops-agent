@@ -14,7 +14,10 @@ func TestQuotaIsPerUser(t *testing.T) {
 	h := newQuota(1, 2, 1).limit(func(http.ResponseWriter, *http.Request) {})
 	call := func(user string) int {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		if user != "" {
+		req.RemoteAddr = "127.0.0.1:5000"
+		if user == "remote" {
+			req.RemoteAddr = "203.0.113.7:5000"
+		} else if user != "" {
 			req = req.WithContext(netguard.WithUser(req.Context(), netguard.User{ID: user}))
 		}
 		rec := httptest.NewRecorder()
@@ -29,17 +32,20 @@ func TestQuotaIsPerUser(t *testing.T) {
 	if call("bob") != 200 {
 		t.Error("another user has an own limit")
 	}
+	if call("remote") != 200 || call("remote") != 200 || call("remote") != 429 {
+		t.Error("an open server limits each address")
+	}
 	for range 5 {
 		if call("") != 200 {
 			t.Error("the local server has no limit")
 		}
 	}
 	q := newQuota(100, 100, 1)
-	if !q.start("a") || q.start("a") {
+	if q.start("a") != "" || !strings.Contains(q.start("a"), "wait until one finishes") {
 		t.Error("only one request at once")
 	}
 	q.finish("a")
-	if !q.start("a") {
+	if q.start("a") != "" {
 		t.Error("a finished request frees its place")
 	}
 }

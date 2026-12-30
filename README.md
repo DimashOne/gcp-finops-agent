@@ -30,7 +30,8 @@ Open-source, **Go-first** AI FinOps & InfraOps agent for Google Cloud Platform â
   - `DELETE` HTTP methods are blocked unconditionally in Go code.
   - GCP API host allowlist, HTTPS enforcement and path-traversal checks.
   - BigQuery runs fixed query templates only. Each one is dry-run first, must be reported as `SELECT`, and must fit the `MaximumBytesBilled` cap.
-  - The HTTP server has no login of its own. It serves live billing data only on a loopback address, or behind Identity-Aware Proxy with `FINOPS_IAP_AUDIENCE` set. Then every request needs a valid signed IAP assertion, and files, reports and chat history belong to the signed-in user. Cross-origin and DNS-rebinding requests are rejected.
+  - The HTTP server has no login of its own. It serves live billing data only on a loopback address, or behind Identity-Aware Proxy with `FINOPS_IAP_AUDIENCE` set. Then every request needs a valid signed IAP assertion, and files, reports and chat history belong to the signed-in user. Cross-origin writes are rejected, and on a loopback address also DNS-rebinding requests.
+  - `--allow-unauthenticated` opens a server without live data to everyone who can reach it, and they use the model at your cost. Limits then count per address. Use it only in a trusted network.
 
 ## Quick Start
 
@@ -111,6 +112,14 @@ See [data residency by model](https://docs.cloud.google.com/gemini/platform/reso
 - Cost is attributed per billing row. A label changed in mid-period splits the cost.
 - `cost-center`, `cost_center` and `CostCenter` count as one label key.
 - The native FOCUS export is not read live yet. FOCUS files can be uploaded.
+
+## Good to know
+
+- The text is written by an AI model and can have small mistakes. The figures in tool results are computed in code: if the text and a table do not match, check the evidence panel or run the matching `analyze` command.
+- Every open page is its own chat, and a reload starts a new one. Uploaded files are shared by all pages of one browser.
+- Behind Identity-Aware Proxy, one person can have two answers running at once and send about 60 questions an hour. Other people are not affected.
+- An uploaded file can have up to 25 MiB. Parquet files need Snappy, Gzip or Zstandard compression, or none.
+- Chats, files and reports are kept in memory for up to a day. A restart removes them.
 
 ## License
 

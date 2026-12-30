@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"embed"
@@ -15,12 +16,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	demodata "gcp-finops-agent/demo-data"
 	"gcp-finops-agent/internal/agent"
 	"gcp-finops-agent/internal/mcpserver"
 	"gcp-finops-agent/internal/netguard"
 	"gcp-finops-agent/internal/tools/artifacts"
 	"gcp-finops-agent/internal/tools/costdata"
+	"gcp-finops-agent/internal/tools/pricing"
 	"gcp-finops-agent/internal/tools/uploads"
 )
 
@@ -84,8 +88,19 @@ func (s *Server) routes(export *costdata.Export) {
 	s.mux.HandleFunc("GET /api/artifacts/{id}", s.handleDownloadArtifact)
 	s.mux.HandleFunc("POST /api/chat", newQuota(chatPerHour, chatBurst, chatAtOnce).limit(s.handleChat))
 
-	mcpSrv := mcpserver.NewServer(s.Version, s.Config.GCPBillingAPIKey, export)
-	s.mux.HandleFunc("/mcp", newQuota(mcpPerHour, mcpBurst, mcpAtOnce).limit(mcpserver.HTTPHandler(mcpSrv).ServeHTTP))
+	var prices *pricing.Client
+	if s.Runtime != nil {
+		prices = s.Runtime.Pricing // one cache of price lists
+	} else {
+		prices = pricing.NewClient(s.Config.GCPBillingAPIKey)
+	}
+	mcpSrv := mcpserver.NewServer(s.Version, prices, export)
+	s.mux.HandleFunc("/mcp", MCPHandler(mcpSrv).ServeHTTP)
+}
+
+// MCPHandler serves MCP over HTTP with the limits of one user.
+func MCPHandler(srv *mcp.Server) http.Handler {
+	return newQuota(mcpPerHour, mcpBurst, mcpAtOnce).limit(mcpserver.HTTPHandler(srv).ServeHTTP)
 }
 
 // ensureSessionID returns the session that owns files, reports and chat history. Behind IAP it also
@@ -100,12 +115,9 @@ func (s *Server) ensureSessionID(w http.ResponseWriter, r *http.Request) string 
 	return hex.EncodeToString(sum[:])
 }
 
-// fileOwner is the signed-in user, or the session on a server without users.
+// fileOwner is whose files count together in the memory limit.
 func fileOwner(r *http.Request, sid string) string {
-	if user, ok := netguard.UserFrom(r.Context()); ok {
-		return user.ID
-	}
-	return sid
+	return cmp.Or(caller(r), sid)
 }
 
 func browserSessionID(w http.ResponseWriter, r *http.Request) string {
@@ -115,9 +127,7 @@ func browserSessionID(w http.ResponseWriter, r *http.Request) string {
 	if hdr := strings.TrimSpace(r.Header.Get("X-Session-ID")); len(hdr) >= 8 {
 		return hdr
 	}
-	buf := make([]byte, 12)
-	_, _ = rand.Read(buf)
-	sid := hex.EncodeToString(buf)
+	sid := rand.Text()
 	_, behindIAP := netguard.UserFrom(r.Context())
 	http.SetCookie(w, &http.Cookie{
 		Secure:   behindIAP, // IAP is always HTTPS; the local server is not
@@ -182,11 +192,17 @@ func (s *Server) handleListUploads(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	sid := s.ensureSessionID(w, r)
+	// A slow upload must not hold its place and memory forever.
+	conn := http.NewResponseController(w)
+	_ = conn.SetReadDeadline(time.Now().Add(uploadTime))
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	r.Body = http.MaxBytesReader(w, r.Body, uploads.MaxUploadBytes+1<<20)
 	if err := r.ParseMultipartForm(uploads.MaxUploadBytes); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid multipart upload: "+err.Error())
 		return
 	}
+	// The server deletes the temporary files only of the request it made, and r can be a copy of it.
+	defer r.MultipartForm.RemoveAll()
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "missing form field 'file'")
@@ -243,8 +259,10 @@ func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(art.Data)
 }
 
+// ChatID keeps the browser tabs of one user apart. It is no secret: the session decides who owns a chat.
 type chatRequest struct {
 	Message string `json:"message"`
+	ChatID  string `json:"chat_id"`
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +280,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	prompt := strings.TrimSpace(req.Message)
 	if prompt == "" {
 		writeError(w, http.StatusBadRequest, "message is required")
+		return
+	}
+
+	if len(req.ChatID) > maxChatID {
+		writeError(w, http.StatusBadRequest, "chat_id is too long")
 		return
 	}
 
@@ -293,10 +316,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if user, ok := netguard.UserFrom(r.Context()); ok {
-		log.Printf("chat turn by %s", user.ID)
+	user := caller(r)
+	if user != "" {
+		log.Printf("chat turn by %q", user)
 	}
-	_ = s.Runtime.RunTurn(r.Context(), "web-user", sid, prompt, send)
+	err := s.Runtime.RunTurn(r.Context(), sid, cmp.Or(req.ChatID, "default"), prompt, func(ev agent.TurnEvent) {
+		if ev.Type != "error" {
+			send(ev)
+		}
+	})
+	if err != nil {
+		send(agent.TurnEvent{Type: "error", Error: errorText(err, user != "")})
+	}
+}
+
+// errorText hides the details of a model error from remote users: they can name projects and endpoints.
+func errorText(err error, remote bool) string {
+	if !remote || errors.Is(err, agent.ErrChatBusy) {
+		return err.Error()
+	}
+	log.Printf("chat turn failed: %v", err)
+	return "The model did not finish the answer. Try again in a minute; the server log has the details."
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

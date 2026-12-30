@@ -2,11 +2,14 @@ package artifacts
 
 import (
 	"bytes"
+	"encoding/csv"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -87,7 +90,7 @@ func TestOldReportsMakeRoom(t *testing.T) {
 	s := NewStore()
 	var last *Artifact
 	for range maxArtifacts + 5 {
-		last = s.put(&Artifact{ID: uuid.NewString(), SessionID: "s", CreatedAt: time.Now()})
+		last = s.put(&Artifact{ID: uuid.NewV4().String(), SessionID: "s", CreatedAt: time.Now()})
 	}
 	if len(s.items) != maxArtifacts {
 		t.Errorf("%d reports are kept", len(s.items))
@@ -97,11 +100,14 @@ func TestOldReportsMakeRoom(t *testing.T) {
 	}
 }
 
-func TestValueAxisLabelsDoNotOverlap(t *testing.T) {
+func TestValueAxis(t *testing.T) {
 	for chartType, axis := range map[string]string{"bar": "yAxis", "line": "yAxis", "horizontal_bar": "xAxis"} {
-		art, err := NewStore().CreateChart("session", ChartInput{Type: chartType, Data: []ChartPoint{{Name: "a", Value: 1}}})
+		art, err := NewStore().CreateChart("session", ChartInput{Type: chartType, CategoryAxis: "Product", ValueAxis: "USD", Data: []ChartPoint{{Name: "a", Value: 1}}})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if name := art.ChartOption[axis].(map[string]any)["name"]; name != "USD" {
+			t.Errorf("%s: %s is named %v", chartType, axis, name)
 		}
 		label, _ := art.ChartOption[axis].(map[string]any)["axisLabel"].(map[string]any)
 		if label["hideOverlap"] != true {
@@ -141,5 +147,62 @@ func TestPieColorsDoNotRepeat(t *testing.T) {
 	}
 	if got := pieSlices(data[:maxSlices]); len(got) != maxSlices || got[0]["name"] != "Other (22)" {
 		t.Errorf("a pie with a color for each point must stay as it is, got %v", got)
+	}
+}
+
+func TestReportsKeepEverySheet(t *testing.T) {
+	names := []string{"Notes", "notes", "SQL / JOBS [prod]", strings.Repeat("ж", 40), strings.Repeat("ж", 41), "''", ""}
+	in := ReportInput{Format: "xlsx", Title: "t"}
+	for i, name := range names {
+		in.Sheets = append(in.Sheets, ReportSheet{Name: name, Columns: []string{"n"}, Rows: [][]any{{i}}})
+	}
+	art, err := NewStore().CreateDataReport("s", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xl, err := excelize.OpenReader(bytes.NewReader(art.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer xl.Close()
+	sheets := xl.GetSheetList()
+	if len(sheets) != len(names)+1 {
+		t.Fatalf("sheets = %q", sheets)
+	}
+	for i, name := range sheets[:len(names)] {
+		if v, err := xl.GetCellValue(name, "A2"); err != nil || v != strconv.Itoa(i) {
+			t.Errorf("sheet %q: %q, %v, want %d", name, v, err, i)
+		}
+	}
+}
+
+func TestCSVReportsAreSafeAndExact(t *testing.T) {
+	art, err := NewStore().CreateDataReport("s", ReportInput{Format: "csv", Title: "t", Sheets: []ReportSheet{{
+		Columns: []string{"a", "=b"},
+		Rows:    [][]any{{nil, 1234567.0}, {123456789012.0, -1.5}, {"=1+1", " =1+1"}, {"\n=1+1", "x;=1+1"}, {"-5", "a-b; c"}, {true, "x\t@y"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := csv.NewReader(bytes.NewReader(art.Data)).ReadAll()
+	want := [][]string{{"a", "'=b"}, {"", "1234567"}, {"123456789012", "-1.5"}, {"'=1+1", " '=1+1"}, {"\n'=1+1", "x;'=1+1"}, {"-5", "a-b; c"}, {"true", "x\t'@y"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestHeavyUserLosesOwnReportsFirst(t *testing.T) {
+	s := NewStore()
+	first, err := s.CreateScript("alice", ScriptInput{Content: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range maxArtifacts + 50 {
+		if _, err := s.CreateScript("bob", ScriptInput{Content: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := s.Get("alice", first.ID); !ok || len(s.items) != maxArtifacts {
+		t.Errorf("another user's file must stay; %d files", len(s.items))
 	}
 }

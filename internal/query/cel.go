@@ -5,16 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"reflect"
 	"regexp"
 	"strings"
 	"time"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
+	"cel.dev/cel-go/interpreter"
+
+	"gcp-finops-agent/internal/finops"
 )
 
 const (
@@ -25,6 +27,8 @@ const (
 	maxOutput     = 100_000 // values in one result
 	maxOutputText = 1 << 20 // bytes of text in one result
 	maxDepth      = 32
+	maxMatchText  = 1 << 10
+	maxPattern    = 100
 	evalTimeout   = 3 * time.Second
 )
 
@@ -93,7 +97,7 @@ func evalCEL(ctx context.Context, expr string, data any) (any, error) {
 					if !ok {
 						return types.NewErr("round2 expects a number")
 					}
-					return types.Double(math.Round(v*100) / 100)
+					return types.Double(finops.Round2(v))
 				}),
 			),
 		),
@@ -102,12 +106,13 @@ func evalCEL(ctx context.Context, expr string, data any) (any, error) {
 		return nil, fmt.Errorf("create CEL env: %w", err)
 	}
 
-	ast, iss := env.Compile(expr)
+	// Without a type check: types can grow twice with every nested map, and the check has no time limit.
+	ast, iss := env.Parse(expr)
 	if iss != nil && iss.Err() != nil {
 		return nil, fmt.Errorf("compile CEL %q: %w", expr, iss.Err())
 	}
 
-	prg, err := env.Program(ast, cel.CostLimit(DefaultCostLimit), cel.CostTracking(listCost{}), cel.InterruptCheckFrequency(100))
+	prg, err := env.Program(ast, cel.CostLimit(DefaultCostLimit), cel.CostTracking(listCost{}), cel.CustomDecoratorV2(limitCalls), cel.InterruptCheckFrequency(100))
 	if err != nil {
 		return nil, fmt.Errorf("build CEL program: %w", err)
 	}
@@ -123,19 +128,104 @@ func evalCEL(ctx context.Context, expr string, data any) (any, error) {
 	return celToGo(out)
 }
 
-// listCost charges sum and avg for every item. Without it they count as one step.
+// valueSize counts the values inside v and stops at the limit. A short expression can build a list that
+// holds itself many times over, so anything that walks a whole value must check this first.
+func valueSize(v ref.Val, limit int) int {
+	n := 1
+	add := func(item ref.Val) bool {
+		n += valueSize(item, limit-n)
+		return n < limit
+	}
+	switch x := v.(type) {
+	case types.String:
+		return 1 + len(x)/64
+	case traits.Mapper:
+		for it := x.Iterator(); it.HasNext() == types.True; {
+			key := it.Next()
+			if !add(key) || !add(x.Get(key)) {
+				break
+			}
+		}
+	case traits.Lister:
+		for it := x.Iterator(); it.HasNext() == types.True; {
+			if !add(it.Next()) {
+				break
+			}
+		}
+	}
+	return n
+}
+
+// comparedSize is the work of ==, != and in. A key lookup in a map does not walk the map.
+func comparedSize(function string, args []ref.Val) int {
+	size := valueSize(args[0], DefaultCostLimit)
+	if _, isMap := args[1].(traits.Mapper); isMap && function == operators.In {
+		return size
+	}
+	return size + valueSize(args[1], DefaultCostLimit)
+}
+
+// limitCalls checks the size before a comparison or a match. CEL adds up the cost only after a call, and a
+// running comparison cannot be stopped.
+func limitCalls(node interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+	call, ok := node.(interpreter.InterpretableCall)
+	if !ok || len(call.Args()) != 2 {
+		return node, nil
+	}
+	var compare func(a, b ref.Val) ref.Val
+	switch call.Function() {
+	case operators.Equals:
+		compare = types.Equal
+	case operators.NotEquals:
+		compare = func(a, b ref.Val) ref.Val { return types.Bool(types.Equal(a, b) != types.True) }
+	case operators.In:
+		compare = func(a, b ref.Val) ref.Val {
+			if list, ok := b.(traits.Container); ok {
+				return list.Contains(a)
+			}
+			return types.MaybeNoSuchOverloadErr(b)
+		}
+	case "matches": // a running match cannot be stopped either
+		return interpreter.NewCall(node.ID(), call.Function(), call.OverloadID(), call.Args(), func(args ...ref.Val) ref.Val {
+			text, ok := args[0].(types.String)
+			pattern, ok2 := args[1].(types.String)
+			if !ok || !ok2 {
+				return types.MaybeNoSuchOverloadErr(args[0])
+			}
+			if len(text) > maxMatchText || len(pattern) > maxPattern || strings.Contains(string(pattern), "{") {
+				return types.NewErr("matches takes short text and a short pattern without {n}; use contains")
+			}
+			return text.Match(pattern)
+		}), nil
+	default:
+		return node, nil
+	}
+	return interpreter.NewCall(node.ID(), call.Function(), call.OverloadID(), call.Args(), func(args ...ref.Val) ref.Val {
+		if comparedSize(call.Function(), args) >= DefaultCostLimit {
+			return types.NewErr("the values are too large to compare")
+		}
+		return compare(args[0], args[1])
+	}), nil
+}
+
+// listCost charges sum, avg and comparisons for every value they read. Without it they count as one step.
 type listCost struct{}
 
 func (listCost) CallCost(function, _ string, args []ref.Val, _ ref.Val) *uint64 {
-	if (function != "sum" && function != "avg") || len(args) != 1 {
+	var cost uint64
+	switch {
+	case (function == "sum" || function == "avg") && len(args) == 1:
+		list, ok := args[0].(traits.Sizer)
+		if !ok {
+			return nil
+		}
+		n, _ := list.Size().Value().(int64)
+		cost = uint64(n) + 1
+	case (function == operators.Equals || function == operators.NotEquals || function == operators.In) && len(args) == 2:
+		cost = uint64(comparedSize(function, args)) / 2
+	default:
 		return nil
 	}
-	list, ok := args[0].(traits.Sizer)
-	if !ok {
-		return nil
-	}
-	n, _ := list.Size().Value().(int64)
-	cost := uint64(n) + 1
 	return &cost
 }
 
@@ -144,10 +234,17 @@ func aggregateNumbers(arg ref.Val, op string) ref.Val {
 	if !ok {
 		return types.NewErr("%s expects a list", op)
 	}
+	if n, _ := items.Size().Value().(int64); n > DefaultCostLimit {
+		return types.NewErr("%s got a list that is too long", op)
+	}
 	var total float64
 	var count int
 	for it := items.Iterator(); it.HasNext() == types.True; {
-		if f, ok := toFloat64(it.Next().Value()); ok {
+		item := it.Next()
+		if _, isList := item.(traits.Sizer); isList {
+			continue
+		}
+		if f, ok := toFloat64(item.Value()); ok {
 			total += f
 			count++
 		}
@@ -191,52 +288,46 @@ var errTooLarge = errors.New("the result is too large; return fewer values")
 
 type budget struct{ values, text int }
 
-func copyValue(v any, left *budget, depth int) (any, error) {
+func copyValue(v ref.Val, left *budget, depth int) (any, error) {
 	if left.values--; left.values < 0 || depth < 0 {
 		return nil, errTooLarge
 	}
-	if r, ok := v.(ref.Val); ok {
-		if r == nil || r == types.NullValue {
-			return nil, nil
-		}
-		v = r.Value()
-	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.String:
-		if left.text -= rv.Len(); left.text < 0 {
+	switch x := v.(type) {
+	case nil, types.Null:
+		return nil, nil
+	case types.String:
+		if left.text -= len(x); left.text < 0 {
 			return nil, errTooLarge
 		}
-	case reflect.Slice:
-		out := make([]any, 0, min(rv.Len(), left.values))
-		for i := range rv.Len() {
-			item, err := copyValue(rv.Index(i).Interface(), left, depth-1)
+	case types.Bytes:
+		if left.text -= len(x); left.text < 0 {
+			return nil, errTooLarge
+		}
+	case traits.Mapper:
+		out := make(map[string]any)
+		for it := x.Iterator(); it.HasNext() == types.True; {
+			key := it.Next()
+			name, err := copyValue(key, left, 0)
+			if err != nil {
+				return nil, err
+			}
+			if out[fmt.Sprint(name)], err = copyValue(x.Get(key), left, depth-1); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	case traits.Lister:
+		out := []any{}
+		for it := x.Iterator(); it.HasNext() == types.True; {
+			item, err := copyValue(it.Next(), left, depth-1)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, item)
 		}
 		return out, nil
-	case reflect.Map:
-		out := make(map[string]any)
-		for iter := rv.MapRange(); iter.Next(); {
-			k := iter.Key().Interface()
-			if rk, ok := k.(ref.Val); ok {
-				k = rk.Value()
-			}
-			item, err := copyValue(iter.Value().Interface(), left, depth-1)
-			if err != nil {
-				return nil, err
-			}
-			name := fmt.Sprint(k)
-			if left.text -= len(name); left.text < 0 {
-				return nil, errTooLarge
-			}
-			out[name] = item
-		}
-		return out, nil
 	}
-	return v, nil
+	return v.Value(), nil
 }
 
 // EvalJSON is EvalCEL with the data given as JSON text. Blank text means no data.

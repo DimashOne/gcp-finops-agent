@@ -14,9 +14,24 @@ const (
 	maxJSONRow     = 1 << 20
 	datasetTTL     = 24 * time.Hour
 
-	maxParseTime = 30 * time.Second
+	maxParseTime = 10 * time.Second
 	maxQueryList = 20 // filters, group columns or aggregations in one query
 
+	maxName   = 256 // bytes in a file or column name
+	maxCell   = 1 << 10
+	maxOutput = 128 << 10 // bytes in one answer to the model
+
+	maxWorkbook     = 100 << 20 // unpacked
+	maxWorkbookPart = 2 << 20   // styles and other parts without rows
+
+	maxTexts    = 1_000_000
+	maxCellTags = 10_000
+	maxTag      = 64 << 10
+	maxTagText  = 256 << 10 // a cell holds up to 32,767 characters
+
+	maxNumber = 64 // bytes in a number written as text
+
+	fileMemory = 4 << 10
 	mapMemory  = 320 // a row or a nested object
 	cellMemory = 80
 )
@@ -45,6 +60,12 @@ func valueMemory(v any) int {
 		return len(x)
 	case []byte:
 		return len(x)
+	case []string:
+		n := 0
+		for _, item := range x {
+			n += cellMemory + len(item)
+		}
+		return n
 	case []any:
 		n := 0
 		for _, item := range x {

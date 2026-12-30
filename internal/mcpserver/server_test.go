@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"gcp-finops-agent/internal/tools/pricing"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -13,7 +15,7 @@ func TestMCPServerToolsOverInMemoryTransport(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	srv := NewServer("v0.1.0-test", "", nil)
+	srv := NewServer("v0.1.0-test", pricing.NewClient(""), nil)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
 
 	ct, st := mcp.NewInMemoryTransports()

@@ -3,9 +3,11 @@
 package costdata
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +21,9 @@ const (
 	SourceBigQuery = "bigquery"
 
 	maxListed = 25 // entries per list sent to the model
+
+	defaultDays = 30
+	maxDays     = 92
 
 	AnomalyDescription    = "Find cost spikes on one day against a trailing baseline and the same weekday a week earlier. Read-only and deterministic. Works on a daily billing file or the configured Cloud Billing BigQuery export; each spike is reported once at its most specific scope, ranked by money, with data status and provenance."
 	AllocationDescription = "Attribute spend to owners by label (team, env, cost-center, ...). Read-only and deterministic. Returns owners, an explicit unallocated bucket, unlabeled resources, label coverage and inconsistent label spellings, with data status and provenance."
@@ -38,6 +43,9 @@ func NewExport(table, jobProject, location string, maxBytes int64) (*Export, err
 	}
 	if table == "" || jobProject == "" {
 		return nil, errors.New("set both FINOPS_BILLING_TABLE and FINOPS_BQ_PROJECT to enable the BigQuery source")
+	}
+	if maxBytes <= 0 {
+		return nil, errors.New("FINOPS_BQ_MAX_BYTES_BILLED must be a whole number of bytes above zero")
 	}
 	t, err := ParseTable(table)
 	if err != nil {
@@ -135,7 +143,9 @@ func (s *Service) Anomalies(ctx context.Context, sessionID string, in AnomalyInp
 		}
 		return opts.Day.AddDate(0, 0, -in.BaselineDays), opts.Day, nil
 	}
-	rows, data, err := s.load(ctx, sessionID, in.SourceInput, fieldsFor(opts.Dimensions), window)
+	// Service and project explain what changed inside a spike, whatever scopes are checked.
+	fields := fieldsFor(append(slices.Clone(opts.Dimensions), "service", "project"))
+	rows, data, err := s.load(ctx, sessionID, in.SourceInput, fields, window)
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +166,9 @@ func (s *Service) Allocation(ctx context.Context, sessionID string, in Allocatio
 	if strings.TrimSpace(in.LabelKey) == "" {
 		in.LabelKey = "team"
 	}
-	if in.Days == 0 {
-		in.Days = 30
-	}
-	if in.Days < 1 || in.Days > 92 {
-		return nil, errors.New("days must be between 1 and 92")
+	in.Days = cmp.Or(in.Days, defaultDays)
+	if in.Days < 1 || in.Days > maxDays {
+		return nil, fmt.Errorf("days must be between 1 and %d", maxDays)
 	}
 	fields := []string{"resource", "project", "service", "labels"}
 	if s.Export != nil && !s.Export.Table.Detailed {
@@ -173,7 +181,7 @@ func (s *Service) Allocation(ctx context.Context, sessionID string, in Allocatio
 	if err != nil {
 		return nil, err
 	}
-	res, err := finops.Allocate(rows, in.LabelKey, nil)
+	res, err := finops.Allocate(rows, in.LabelKey)
 	if err != nil {
 		return nil, err
 	}
@@ -213,22 +221,13 @@ func (s *Service) load(ctx context.Context, sessionID string, in SourceInput, fi
 		if err != nil {
 			return nil, data, err
 		}
-		up, err := fromDataset(ds, in.CostColumn)
+		up, err := fromDataset(ds, in.CostColumn, slices.Contains(fields, "labels"))
 		if err != nil {
 			return nil, data, err
 		}
 		rows = up.rows
 		if len(in.ProjectIDs) > 0 {
-			want := map[string]bool{}
-			for _, p := range in.ProjectIDs {
-				want[p] = true
-			}
-			rows = nil
-			for _, r := range up.rows {
-				if want[r.Project] {
-					rows = append(rows, r)
-				}
-			}
+			rows = slices.DeleteFunc(rows, func(r finops.CostRow) bool { return !slices.Contains(in.ProjectIDs, r.Project) })
 		}
 		data.Dataset, data.CostBasis = ds.Filename, up.costColumn
 		if up.costColumn == "cost" {

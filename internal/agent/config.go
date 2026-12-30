@@ -57,9 +57,7 @@ func ConfigFromEnv() Config {
 	provider := cmp.Or(Provider(strings.ToLower(env("FINOPS_PROVIDER"))), ProviderGemini)
 	bqMax := policy.DefaultBQMaxBytesBilled
 	if raw := env("FINOPS_BQ_MAX_BYTES_BILLED"); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
-			bqMax = parsed
-		}
+		bqMax, _ = strconv.ParseInt(raw, 10, 64) // zero is refused when the live source starts
 	}
 
 	return Config{

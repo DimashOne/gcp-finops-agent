@@ -33,4 +33,4 @@ Start with `top_changes`: it names the services (or projects) that moved the cos
 Audit logs are not connected yet. Call these candidate causes and give the user the check that would confirm one. Never state a cause as fact from cost data alone. When nothing in the result points to a cause, write "cause unknown" and the check.
 
 ## 4. Report
-One line with the evaluated day and total impact, then a table: scope, cost, baseline, change, candidate cause. End with one prevention step, such as a budget alert, a BigQuery byte limit, or an owner label.
+One line with the evaluated day, the number of findings (`anomaly_count`) and the largest one, then a table: scope, cost, baseline, change, candidate cause. End with one prevention step, such as a budget alert, a BigQuery byte limit, or an owner label.

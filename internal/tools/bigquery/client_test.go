@@ -48,7 +48,7 @@ func (f *fake) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func newFake(t *testing.T, responses ...string) (*fake, *Client) {
 	f := &fake{t: t, statement: "SELECT", bytes: "1000", responses: responses}
-	return f, &Client{Project: "acme-finops", MaxBytes: 5000, MaxRows: 10, Transport: f,
+	return f, &Client{Project: "acme-finops", MaxBytes: 5000, Transport: f,
 		Token: func(context.Context) (string, error) { return "test-token", nil }}
 }
 
@@ -58,7 +58,7 @@ func TestQueryWaitsPagesAndCaps(t *testing.T) {
 		`{"jobComplete":false,"jobReference":{"jobId":"j1","location":"EU"}}`,
 		`{"jobComplete":true,"jobReference":{"jobId":"j1","location":"EU"},`+schema+`,"pageToken":"p2","rows":[{"f":[{"v":"1"},{"v":null}]}]}`,
 		`{"jobComplete":true,"jobReference":{"jobId":"j1","location":"EU"},`+schema+`,"rows":[{"f":[{"v":"2"},{"v":"x"}]}]}`)
-	res, err := c.Query(context.Background(), "SELECT a, b FROM t WHERE p IN UNNEST(@p)", []Param{{Name: "p", Type: "STRING", Array: true, Values: []string{"x"}}})
+	res, err := c.Query(context.Background(), "SELECT a, b FROM t WHERE p IN UNNEST(@p)", []Param{{Name: "p", Type: "STRING", Array: true, Values: []string{"x"}}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestQueryStopsBeforeRunning(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, c := newFake(t)
 			tc.change(f, c)
-			_, err := c.Query(ctx, tc.sql, nil)
+			_, err := c.Query(ctx, tc.sql, nil, 10)
 			if err == nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
@@ -111,7 +111,7 @@ func TestQueryStopsBeforeRunning(t *testing.T) {
 
 func TestTooManyRowsIsAnError(t *testing.T) {
 	_, c := newFake(t, `{"jobComplete":true,"totalRows":"11","schema":{"fields":[]}}`)
-	if _, err := c.Query(context.Background(), "SELECT 1", nil); !errors.Is(err, ErrTooManyRows) {
+	if _, err := c.Query(context.Background(), "SELECT 1", nil, 10); !errors.Is(err, ErrTooManyRows) {
 		t.Fatalf("err = %v", err)
 	}
 }

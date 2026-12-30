@@ -18,13 +18,14 @@ import (
 	"gcp-finops-agent/internal/netguard"
 	"gcp-finops-agent/internal/tools/artifacts"
 	"gcp-finops-agent/internal/tools/costdata"
+	"gcp-finops-agent/internal/tools/pricing"
 	"gcp-finops-agent/internal/tools/uploads"
 	"gcp-finops-agent/internal/web"
 )
 
 var version = "v0.1.0-dev"
 
-const openHelp = "Listen on the network without a login; not possible with live billing data"
+const openHelp = "Listen on the network without a login: everyone who can reach the server can use the model at your cost; not possible with live billing data"
 
 func main() {
 	root := &cobra.Command{
@@ -75,16 +76,17 @@ func protect(addr, iapAudience string, open bool, export *costdata.Export, h htt
 
 // listenAndServe serves until ctx is done, then gives running requests five seconds to finish.
 func listenAndServe(ctx context.Context, addr string, h http.Handler) error {
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-	}()
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServe() }()
+	select {
+	case err := <-failed:
 		return err
+	case <-ctx.Done():
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
 	return nil
 }
 
@@ -157,14 +159,14 @@ func newMCPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srv := mcpserver.NewServer(version, cfg.GCPBillingAPIKey, export)
+			srv := mcpserver.NewServer(version, pricing.NewClient(cfg.GCPBillingAPIKey), export)
 
 			switch transport {
 			case "stdio":
 				return mcpserver.RunStdio(ctx, srv)
 			case "http":
 				mux := http.NewServeMux()
-				mux.Handle("/mcp", mcpserver.HTTPHandler(srv))
+				mux.Handle("/mcp", web.MCPHandler(srv))
 				handler, err := protect(addr, cfg.IAPAudience, open, export, mux)
 				if err != nil {
 					return err
@@ -230,7 +232,7 @@ func newAskCmd() *cobra.Command {
 				return err
 			}
 
-			err = rt.RunTurn(ctx, "cli-user", cliSession, args[0], func(ev agent.TurnEvent) {
+			err = rt.RunTurn(ctx, cliSession, "ask", args[0], func(ev agent.TurnEvent) {
 				switch ev.Type {
 				case "delta":
 					fmt.Print(ev.Text)

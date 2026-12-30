@@ -14,11 +14,11 @@ const (
 	chatTTL  = 24 * time.Hour
 )
 
-type chatKey struct{ user, session string }
+type chatKey struct{ owner, chat string }
 
 type chatUse struct {
 	last    time.Time
-	running int
+	running bool
 	turns   int
 }
 
@@ -28,25 +28,31 @@ type chats struct {
 	use map[chatKey]*chatUse
 }
 
-// begin marks a chat as running and returns the chats whose history must go.
-func (c *chats) begin(key chatKey, now time.Time) (idle []chatKey) {
+// begin marks a chat as running and returns the chats whose history must go. It refuses a chat that
+// already runs, because two answers would mix in one history.
+func (c *chats) begin(key chatKey, now time.Time) (idle []chatKey, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.use == nil {
 		c.use = map[chatKey]*chatUse{}
 	}
-	if c.use[key] == nil {
-		c.use[key] = &chatUse{}
+	u := c.use[key]
+	if u == nil {
+		u = &chatUse{}
+		c.use[key] = u
 	}
-	if u := c.use[key]; u.turns >= maxTurns && u.running == 0 {
+	if u.running {
+		return nil, false
+	}
+	if u.turns >= maxTurns {
 		idle = append(idle, key)
 		u.turns = 0
 	}
-	c.use[key].turns++
-	c.use[key].last = now
-	c.use[key].running++
+	u.turns++
+	u.last = now
+	u.running = true
 	for k, u := range c.use {
-		if u.running == 0 && now.Sub(u.last) > chatTTL {
+		if !u.running && now.Sub(u.last) > chatTTL {
 			idle = append(idle, k)
 			delete(c.use, k)
 		}
@@ -54,7 +60,7 @@ func (c *chats) begin(key chatKey, now time.Time) (idle []chatKey) {
 	for len(c.use) > maxChats {
 		var oldest *chatKey
 		for k, u := range c.use {
-			if u.running == 0 && (oldest == nil || u.last.Before(c.use[*oldest].last)) {
+			if !u.running && (oldest == nil || u.last.Before(c.use[*oldest].last)) {
 				oldest = &k
 			}
 		}
@@ -64,18 +70,18 @@ func (c *chats) begin(key chatKey, now time.Time) (idle []chatKey) {
 		idle = append(idle, *oldest)
 		delete(c.use, *oldest)
 	}
-	return idle
+	return idle, true
 }
 
 func (c *chats) end(key chatKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.use[key].running--
+	c.use[key].running = false
 	c.use[key].last = time.Now()
 }
 
 func (rt *Runtime) forget(ctx context.Context, idle []chatKey) {
 	for _, k := range idle {
-		_ = rt.Sessions.Delete(ctx, &session.DeleteRequest{AppName: AppName, UserID: k.user, SessionID: k.session})
+		_ = rt.Sessions.Delete(ctx, &session.DeleteRequest{AppName: AppName, UserID: k.owner, SessionID: k.chat})
 	}
 }
