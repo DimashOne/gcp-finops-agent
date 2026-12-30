@@ -1,6 +1,7 @@
 package finops
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -164,7 +165,7 @@ func DetectAnomalies(rows []CostRow, opts AnomalyOptions) (AnomalyResult, error)
 
 	usage := make([]CostRow, 0, len(rows))
 	for _, r := range rows {
-		if !finite(r.Cost) {
+		if !Finite(r.Cost) {
 			return res, fmt.Errorf("cost on %s is not a finite number", r.Day.Format(dayLayout))
 		}
 		if r.IsUsage() {
@@ -215,7 +216,7 @@ func DetectAnomalies(rows []CostRow, opts AnomalyOptions) (AnomalyResult, error)
 		enough := observed >= opts.MinBaselineDays
 		// Below MinDelta no history could turn the scope into a finding, so the gap does not matter.
 		if observed < opts.BaselineDays && current >= opts.MinDelta {
-			res.Gaps = append(res.Gaps, HistoryGap{Scope: scope, Current: round2(current), ObservedDays: observed, Scored: enough})
+			res.Gaps = append(res.Gaps, HistoryGap{Scope: scope, Current: Round2(current), ObservedDays: observed, Scored: enough})
 		}
 		if !enough {
 			continue
@@ -278,11 +279,7 @@ func DetectAnomalies(rows []CostRow, opts AnomalyOptions) (AnomalyResult, error)
 		if a.ObservedDays != b.ObservedDays {
 			return a.ObservedDays < b.ObservedDays
 		}
-		if a.Dimension != b.Dimension {
-			return specificity(a.Dimension) < specificity(b.Dimension) ||
-				specificity(a.Dimension) == specificity(b.Dimension) && a.Dimension < b.Dimension
-		}
-		return a.Value < b.Value
+		return compareScope(a.Scope, b.Scope) < 0
 	})
 
 	switch {
@@ -376,15 +373,15 @@ func score(totals map[time.Time]float64, scope Scope, day time.Time, opts Anomal
 
 	a := Anomaly{
 		Scope: scope, Kind: kind, Triggers: triggers,
-		Current: round2(current), BaselineMean: round2(mean), BaselineStdDev: round2(std),
-		Delta: round2(current - mean), Impact: round2(current - mean), BaselineDaysObserved: len(base),
+		Current: Round2(current), BaselineMean: Round2(mean), BaselineStdDev: Round2(std),
+		Delta: Round2(current - mean), Impact: Round2(current - mean), BaselineDaysObserved: len(base),
 	}
 	if mean > 0 {
 		p := pct(current-mean, mean)
 		a.DeltaPct = &p
 	}
 	if hasLastWeek {
-		w := round2(current - lastWeek)
+		w := Round2(current - lastWeek)
 		a.WeekOverWeekDelta = &w
 		a.Impact = math.Max(a.Impact, w)
 	}
@@ -417,8 +414,8 @@ func topChanges(rows []CostRow, idx []int, a Anomaly, day time.Time, days int) [
 	var out []Change
 	for v, c := range current {
 		mean := before[v] / float64(a.BaselineDaysObserved)
-		if d := round2(c - mean); d > 0 {
-			out = append(out, Change{Scope{by, v}, round2(c), round2(mean), d})
+		if d := Round2(c - mean); d > 0 {
+			out = append(out, Change{Scope{by, v}, Round2(c), Round2(mean), d})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -431,11 +428,11 @@ func lessByImpact(a, b Anomaly) bool {
 	if a.Impact != b.Impact {
 		return a.Impact > b.Impact
 	}
-	if sa, sb := specificity(a.Dimension), specificity(b.Dimension); sa != sb {
-		return sa < sb
-	}
-	if a.Dimension != b.Dimension {
-		return a.Dimension < b.Dimension
-	}
-	return a.Value < b.Value
+	return compareScope(a.Scope, b.Scope) < 0
+}
+
+// compareScope puts the most specific scope first.
+func compareScope(a, b Scope) int {
+	return cmp.Or(cmp.Compare(specificity(a.Dimension), specificity(b.Dimension)),
+		cmp.Compare(a.Dimension, b.Dimension), cmp.Compare(a.Value, b.Value))
 }

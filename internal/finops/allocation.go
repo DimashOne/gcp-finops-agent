@@ -126,20 +126,17 @@ func (t *tally) display() string {
 // Allocate attributes every row to a value of labelKey. Cost without that label stays in an explicit
 // unallocated bucket and is never spread over the labeled owners. Labels are part of each billing
 // row, so a label change in mid-period is split correctly.
-func Allocate(rows []CostRow, labelKey string, recommended []string) (AllocationResult, error) {
+func Allocate(rows []CostRow, labelKey string) (AllocationResult, error) {
 	labelKey = strings.TrimSpace(labelKey)
 	if normKey(labelKey) == "" {
 		return AllocationResult{}, fmt.Errorf("label key is required")
-	}
-	if len(recommended) == 0 {
-		recommended = RecommendedLabels
 	}
 	res := AllocationResult{LabelKey: labelKey}
 	owners, keys := map[string]*tally{}, map[string]*tally{}
 	unallocated, unlabeled := map[string]float64{}, map[string]float64{}
 
 	for _, r := range rows {
-		if !finite(r.Cost) {
+		if !Finite(r.Cost) {
 			return AllocationResult{}, fmt.Errorf("cost on %s is not a finite number", r.Day.Format(dayLayout))
 		}
 		res.Total += r.Cost
@@ -180,13 +177,13 @@ func Allocate(rows []CostRow, labelKey string, recommended []string) (Allocation
 	res.Hygiene = []SpellingVariant{}
 	for _, t := range owners {
 		name := t.display()
-		res.Owners = append(res.Owners, OwnerCost{name, round2(t.cost), pct(t.cost, res.Total), len(t.entities)})
+		res.Owners = append(res.Owners, OwnerCost{name, Round2(t.cost), pct(t.cost, res.Total), len(t.entities)})
 		if len(t.spelling) > 1 {
 			v := make(map[string]float64, len(t.spelling))
 			for s, c := range t.spelling {
-				v[s] = round2(c)
+				v[s] = Round2(c)
 			}
-			res.Hygiene = append(res.Hygiene, SpellingVariant{name, v, round2(t.cost)})
+			res.Hygiene = append(res.Hygiene, SpellingVariant{name, v, Round2(t.cost)})
 		}
 	}
 	sort.Slice(res.Owners, func(i, j int) bool {
@@ -203,7 +200,7 @@ func Allocate(rows []CostRow, labelKey string, recommended []string) (Allocation
 		if t == nil {
 			return LabelCoverage{Key: name}
 		}
-		return LabelCoverage{name, true, len(t.entities), round2(t.cost), pct(t.cost, res.Total)}
+		return LabelCoverage{name, true, len(t.entities), Round2(t.cost), pct(t.cost, res.Total)}
 	}
 	res.Inventory = []LabelCoverage{}
 	for nk, t := range keys {
@@ -213,14 +210,14 @@ func Allocate(rows []CostRow, labelKey string, recommended []string) (Allocation
 		a, b := res.Inventory[i], res.Inventory[j]
 		return a.Cost > b.Cost || a.Cost == b.Cost && a.Key < b.Key
 	})
-	for _, k := range recommended {
+	for _, k := range RecommendedLabels {
 		res.Recommended = append(res.Recommended, coverage(k, normKey(k)))
 	}
 
 	res.TopUnallocated, res.TopUnlabeled = ranked(unallocated), ranked(unlabeled)
 	res.UnallocatedPct = pct(res.Unallocated, res.Total)
 	for _, f := range []*float64{&res.Total, &res.Allocated, &res.Unallocated, &res.NonUsage, &res.Unlabeled} {
-		*f = round2(*f)
+		*f = Round2(*f)
 	}
 	return res, nil
 }
@@ -228,7 +225,7 @@ func Allocate(rows []CostRow, labelKey string, recommended []string) (Allocation
 func ranked(m map[string]float64) []EntityCost {
 	out := make([]EntityCost, 0, len(m))
 	for e, c := range m {
-		out = append(out, EntityCost{e, round2(c)})
+		out = append(out, EntityCost{e, Round2(c)})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Cost > out[j].Cost || out[i].Cost == out[j].Cost && out[i].Entity < out[j].Entity

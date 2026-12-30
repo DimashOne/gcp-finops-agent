@@ -19,19 +19,20 @@ import (
 // scope is enough to read the public price list, and nothing else in Cloud Billing can be changed with it.
 const scope = "https://www.googleapis.com/auth/cloud-billing.readonly"
 
-const DefaultBaseURL = "https://cloudbilling.googleapis.com/v1"
+const baseURL = "https://cloudbilling.googleapis.com/v1"
 
 type Client struct {
-	BaseURL    string
-	APIKey     string
-	Token      bigquery.TokenSource // used when there is no API key
-	HTTPClient *http.Client
-	// SkipHostPolicy is only for local httptest servers in unit tests.
-	SkipHostPolicy bool
+	APIKey string
+	Token  bigquery.TokenSource // used when there is no API key
+	// Transport is replaced in tests. The URL policy applies to every transport.
+	Transport http.RoundTripper
 
 	loading sync.Mutex // one price list is read at a time, to bound memory
-	mu      sync.Mutex // guards lists; not held during requests
-	lists   map[string]priceList
+
+	mu           sync.Mutex // guards the fields below; not held during requests
+	lists        map[string]priceList
+	services     []Service
+	servicesRead time.Time
 }
 
 const (
@@ -47,14 +48,7 @@ type priceList struct {
 }
 
 func NewClient(apiKey string) *Client {
-	return &Client{
-		BaseURL: DefaultBaseURL,
-		APIKey:  strings.TrimSpace(apiKey),
-		Token:   bigquery.ADC(scope),
-		HTTPClient: &http.Client{
-			Timeout: 25 * time.Second,
-		},
-	}
+	return &Client{APIKey: strings.TrimSpace(apiKey), Token: bigquery.ADC(scope)}
 }
 
 type Service struct {
@@ -185,7 +179,7 @@ func (c *Client) serviceSKUs(ctx context.Context, serviceID, currency string) ([
 			params.Set("pageToken", pageToken)
 		}
 		var resp skuListResponse
-		endpoint := fmt.Sprintf("%s/services/%s/skus?%s", strings.TrimRight(c.baseURL(), "/"), url.PathEscape(serviceID), params.Encode())
+		endpoint := fmt.Sprintf("%s/services/%s/skus?%s", baseURL, url.PathEscape(serviceID), params.Encode())
 		if err := c.getJSON(ctx, endpoint, &resp); err != nil {
 			return nil, 0, err
 		}
@@ -232,48 +226,60 @@ func containsAll(text string, words []string) bool {
 }
 
 func (c *Client) findService(ctx context.Context, query string) (*Service, error) {
+	services, err := c.allServices(ctx)
+	if err != nil {
+		return nil, err
+	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	var (
-		pageToken string
-		partial   *Service
-	)
+	var partial *Service
+	for _, s := range services {
+		if strings.EqualFold(s.ServiceID, q) || strings.EqualFold(s.DisplayName, q) {
+			return &s, nil
+		}
+		if partial == nil && strings.Contains(strings.ToLower(s.DisplayName), q) {
+			partial = &s
+		}
+	}
+	if partial == nil {
+		return nil, fmt.Errorf("no GCP Billing Catalog service matched %q", query)
+	}
+	return partial, nil
+}
+
+// allServices reads the names and IDs of all services, and keeps them as long as a price list.
+func (c *Client) allServices(ctx context.Context) ([]Service, error) {
+	c.mu.Lock()
+	services, read := c.services, c.servicesRead
+	c.mu.Unlock()
+	if time.Since(read) < listTTL {
+		return services, nil
+	}
+	services, read = nil, time.Now()
+	pageToken := ""
 	for range 5 {
-		params := url.Values{}
-		params.Set("pageSize", "5000")
+		params := url.Values{"pageSize": {"5000"}}
 		if pageToken != "" {
 			params.Set("pageToken", pageToken)
 		}
-		endpoint := fmt.Sprintf("%s/services?%s", strings.TrimRight(c.baseURL(), "/"), params.Encode())
 		var resp serviceListResponse
-		if err := c.getJSON(ctx, endpoint, &resp); err != nil {
+		if err := c.getJSON(ctx, baseURL+"/services?"+params.Encode(), &resp); err != nil {
 			return nil, err
 		}
-		for _, s := range resp.Services {
-			if strings.EqualFold(s.ServiceID, q) || strings.EqualFold(s.DisplayName, q) {
-				return &s, nil
-			}
-			if partial == nil && strings.Contains(strings.ToLower(s.DisplayName), q) {
-				partial = &s
-			}
-		}
-		if resp.NextPageToken == "" {
+		services = append(services, resp.Services...)
+		if pageToken = resp.NextPageToken; pageToken == "" {
 			break
 		}
-		pageToken = resp.NextPageToken
 	}
-	if partial != nil {
-		return partial, nil
-	}
-	return nil, fmt.Errorf("no GCP Billing Catalog service matched %q", query)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.services, c.servicesRead = services, read
+	return services, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, endpoint string, out any) error {
-	if !c.SkipHostPolicy {
-		if _, err := policy.ValidateReadRequest(http.MethodGet, endpoint); err != nil {
-			return err
-		}
+	if _, err := policy.ValidateReadRequest(http.MethodGet, endpoint); err != nil {
+		return err
 	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
@@ -289,9 +295,11 @@ func (c *Client) getJSON(ctx context.Context, endpoint string, out any) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	hc := c.HTTPClient
-	if hc == nil {
-		hc = http.DefaultClient
+	hc := &http.Client{
+		Transport: c.Transport,
+		Timeout:   25 * time.Second,
+		// A redirect would take the key to another host, so it is an error.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -313,13 +321,6 @@ func (c *Client) getJSON(ctx context.Context, endpoint string, out any) error {
 		return fmt.Errorf("decode billing catalog JSON: %w", err)
 	}
 	return nil
-}
-
-func (c *Client) baseURL() string {
-	if c.BaseURL != "" {
-		return c.BaseURL
-	}
-	return DefaultBaseURL
 }
 
 type serviceListResponse struct {

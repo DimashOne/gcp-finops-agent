@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	cel.dev/cel-go v0.33.5
 	cloud.google.com/go/auth v0.24.8
-	github.com/google/uuid v1.6.0
+	github.com/klauspost/compress v1.21.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/parquet-go/parquet-go v0.34.0
 	github.com/spf13/cobra v1.10.2
@@ -34,12 +34,12 @@ require (
 	github.com/google/jsonschema-go v0.4.4 // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/safehtml v0.1.0 // indirect
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
-	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/openai/openai-go/v3 v3.111.0 // indirect
 	github.com/parquet-go/bitpack v1.1.1 // indirect
 	github.com/parquet-go/jsonlite v1.5.7 // indirect

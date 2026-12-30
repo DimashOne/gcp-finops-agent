@@ -66,9 +66,9 @@ func SingleCurrency(rows []CostRow) (string, error) {
 	return "", nil
 }
 
-func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
+func Finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
-func round2(f float64) float64 { return math.Round(f*100) / 100 }
+func Round2(f float64) float64 { return math.Round(f*100) / 100 }
 
 func pct(part, whole float64) float64 {
 	if whole == 0 {
@@ -76,3 +76,6 @@ func pct(part, whole float64) float64 {
 	}
 	return math.Round(1000*part/whole) / 10
 }
+
+// DaysInclusive counts the days from one midnight UTC to another, both included.
+func DaysInclusive(from, to time.Time) int { return int(to.Sub(from).Hours()/24) + 1 }

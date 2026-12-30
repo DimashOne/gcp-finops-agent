@@ -1,10 +1,10 @@
 package costdata
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"gcp-finops-agent/internal/finops"
@@ -50,8 +50,8 @@ func (s *Service) Breakdown(ctx context.Context, sessionID string, in BreakdownI
 	if in.Limit < 1 || in.Limit > maxGroups {
 		return nil, fmt.Errorf("limit must be between 1 and %d", maxGroups)
 	}
-	if in.Days < 0 || in.Days > 92 {
-		return nil, errors.New("days must be between 1 and 92")
+	if in.Days < 0 || in.Days > maxDays {
+		return nil, fmt.Errorf("days must be between 1 and %d", maxDays)
 	}
 	if in.Days > 0 && in.StartDate != "" {
 		return nil, errors.New("use either days or start_date")
@@ -77,26 +77,22 @@ func (s *Service) Breakdown(ctx context.Context, sessionID string, in BreakdownI
 		return nil, err
 	}
 
-	length := func() int { return int(end.Sub(start).Hours()/24) + 1 }
 	window := func(e *Export) (time.Time, time.Time, error) {
 		if end.IsZero() {
 			end = e.lastCompleteDay()
 		}
 		if start.IsZero() {
-			days := in.Days
-			if days == 0 {
-				days = 30
-			}
-			start = end.AddDate(0, 0, 1-days)
+			start = end.AddDate(0, 0, 1-cmp.Or(in.Days, defaultDays))
 		}
 		if end.Before(start) {
 			return start, end, fmt.Errorf("start_date is after the newest complete day %s; set end_date to read later days", end.Format(time.DateOnly))
 		}
-		if length() > 92 {
-			return start, end, errors.New("a period can have at most 92 days")
+		days := finops.DaysInclusive(start, end)
+		if days > maxDays {
+			return start, end, fmt.Errorf("a period can have at most %d days", maxDays)
 		}
 		if in.Compare {
-			return start.AddDate(0, 0, -length()), end, nil
+			return start.AddDate(0, 0, -days), end, nil
 		}
 		return start, end, nil
 	}
@@ -120,7 +116,7 @@ func (s *Service) Breakdown(ctx context.Context, sessionID string, in BreakdownI
 	}
 	first := start
 	if in.Compare {
-		first = start.AddDate(0, 0, -length())
+		first = start.AddDate(0, 0, -finops.DaysInclusive(start, end))
 	}
 	kept, inPeriod := rows[:0], 0 // reuses the memory; only the length of rows is read below
 	for _, r := range rows {
@@ -156,11 +152,11 @@ func (s *Service) Breakdown(ctx context.Context, sessionID string, in BreakdownI
 			}
 		}
 		if in.Compare {
-			rest := math.Round((*out.PreviousTotal-before)*100) / 100
+			rest := finops.Round2(*out.PreviousTotal - before)
 			out.OtherPrevious = &rest
 		}
 		out.Groups = out.Groups[:in.Limit]
-		out.OtherCost = math.Round((out.Total-listed)*100) / 100
+		out.OtherCost = finops.Round2(out.Total - listed)
 	}
 	if !start.IsZero() && !end.IsZero() {
 		data.PeriodStart, data.PeriodEnd = start.Format(time.DateOnly), end.Format(time.DateOnly)

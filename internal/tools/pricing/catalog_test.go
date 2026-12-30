@@ -10,6 +10,32 @@ import (
 	"time"
 )
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// toServer sends requests for the real API to a test server.
+func toServer(srv *httptest.Server) http.RoundTripper {
+	return roundTrip(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host = "http", srv.Listener.Addr().String()
+		return http.DefaultTransport.RoundTrip(r)
+	})
+}
+
+func TestRedirectsDoNotGetTheKey(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Redirect(w, r, "https://evil.example/", http.StatusFound)
+	}))
+	defer srv.Close()
+	c := &Client{APIKey: "k", Transport: toServer(srv)}
+	if err := c.getJSON(context.Background(), baseURL+"/services", &struct{}{}); err == nil || calls != 1 {
+		t.Errorf("a redirect must be an error after one call, got %v after %d", err, calls)
+	}
+}
+
 func TestQuerySKUsParsesUnitsAndNanosAndFilters(t *testing.T) {
 	t.Parallel()
 
@@ -74,11 +100,7 @@ func TestQuerySKUsParsesUnitsAndNanosAndFilters(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := &Client{
-		BaseURL:        srv.URL + "/v1",
-		HTTPClient:     srv.Client(),
-		SkipHostPolicy: true,
-	}
+	client := &Client{Transport: toServer(srv)}
 
 	res, err := client.QuerySKUs(context.Background(), QueryInput{
 		ServiceQuery: "Compute Engine",
@@ -111,10 +133,10 @@ func TestCredentialsAreUsedOnlyWithoutAnAPIKey(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer srv.Close()
-	c := &Client{SkipHostPolicy: true, Token: func(context.Context) (string, error) { return "t", nil }}
+	c := &Client{Transport: toServer(srv), Token: func(context.Context) (string, error) { return "t", nil }}
 	for _, tc := range []struct{ apiKey, wantAuth string }{{"", "Bearer t"}, {"k", ""}} {
 		c.APIKey = tc.apiKey
-		if err := c.getJSON(context.Background(), srv.URL, &struct{}{}); err != nil {
+		if err := c.getJSON(context.Background(), baseURL, &struct{}{}); err != nil {
 			t.Fatal(err)
 		}
 		if auth != tc.wantAuth || key != tc.apiKey {
@@ -124,9 +146,10 @@ func TestCredentialsAreUsedOnlyWithoutAnAPIKey(t *testing.T) {
 }
 
 func TestWholePriceListIsReadOnce(t *testing.T) {
-	skuCalls := 0
+	skuCalls, serviceCalls := 0, 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/services" {
+		if r.URL.Path == "/v1/services" {
+			serviceCalls++
 			_, _ = w.Write([]byte(`{"services":[{"serviceId":"S","displayName":"Compute Engine"}]}`))
 			return
 		}
@@ -138,29 +161,29 @@ func TestWholePriceListIsReadOnce(t *testing.T) {
 		_, _ = w.Write([]byte(`{"skus":[{"skuId":"c","description":"N2 Instance Core"}]}`))
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, SkipHostPolicy: true}
+	c := &Client{Transport: toServer(srv)}
 	for keyword, want := range map[string]int{"core n2": 2, "N2 Instance Core": 1, "z9": 0} {
 		res, err := c.QuerySKUs(context.Background(), QueryInput{ServiceQuery: "Compute Engine", Keyword: keyword, Limit: 1})
 		if err != nil || res.MatchedCount != want || res.Complete != (want < 2) || len(res.SKUs) > 1 {
 			t.Errorf("%q: got %+v, %v", keyword, res, err)
 		}
 	}
-	if skuCalls != 2 {
-		t.Errorf("the two pages were read in %d calls, want 2", skuCalls)
+	if skuCalls != 2 || serviceCalls != 1 {
+		t.Errorf("%d calls for two price pages and %d for the services, want 2 and 1", skuCalls, serviceCalls)
 	}
 }
 
 func TestLoadingAPriceListDoesNotBlockCachedOnes(t *testing.T) {
 	loading, release := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/services/slow/skus" {
+		if r.URL.Path == "/v1/services/slow/skus" {
 			close(loading) // a second read of the same list would panic here
 			<-release
 		}
 		_, _ = w.Write([]byte(`{"skus":[{"skuId":"a"}]}`))
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, SkipHostPolicy: true}
+	c := &Client{Transport: toServer(srv)}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, _, err := c.serviceSKUs(ctx, "cached", "USD"); err != nil {

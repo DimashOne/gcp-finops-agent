@@ -60,12 +60,28 @@ func TestShortExpressionsCannotUseUpTheServer(t *testing.T) {
 	for i := range numbers {
 		numbers[i] = 1.0
 	}
+	nested := "[1]" + strings.Repeat(".map(a,[a,a])", 60)
+	long := "[1,1]"
+	for range 60 {
+		long = "[" + long + "].map(x,x+x)[0]"
+	}
 	for name, expr := range map[string]string{
-		"doubling": "[1]" + strings.Repeat(".map(a,[a,a])", 24),
-		"nested":   "sum([1]" + strings.Repeat(".map(a,[a,a])", 24) + ")" + " + size(data.map(x, sum(data)))",
-		"squared":  "data.map(x, sum(data))",
-		"text":     "['" + strings.Repeat("x", 9000) + "']" + strings.Repeat(".map(a,[a,a])", 12),
-		"long":     "1" + strings.Repeat("+1", maxExpression),
+		"types":       "[1]" + strings.Repeat(".map(a,{a:a})", 40),
+		"regex":       "'" + strings.Repeat("a", 5000) + "'.matches('(.{0,30}){33}(.{0,30}){33}b$')",
+		"equal":       nested + " == " + nested,
+		"not equal":   nested + " != " + nested,
+		"in":          nested + " in [" + nested + "]",
+		"many equal":  "data.map(x, data == data)",
+		"long sum":    "sum(" + long + ")",
+		"long avg":    "avg(" + long + ")",
+		"long result": long,
+		"list items":  "sum(data.map(x, data + data)) + sum(data.map(x, sum(data)))",
+		"list as key": "{dyn(" + nested + "): 1}",
+		"doubling":    "[1]" + strings.Repeat(".map(a,[a,a])", 24),
+		"nested":      "sum([1]" + strings.Repeat(".map(a,[a,a])", 24) + ")" + " + size(data.map(x, sum(data)))",
+		"squared":     "data.map(x, sum(data))",
+		"text":        "['" + strings.Repeat("x", 9000) + "']" + strings.Repeat(".map(a,[a,a])", 12),
+		"long":        "1" + strings.Repeat("+1", maxExpression),
 	} {
 		start := time.Now()
 		if _, err := EvalCEL(t.Context(), expr, numbers); err == nil {
@@ -77,5 +93,29 @@ func TestShortExpressionsCannotUseUpTheServer(t *testing.T) {
 	}
 	if got, err := EvalCEL(t.Context(), "sum(data)", numbers); err != nil || got != 60000.0 {
 		t.Errorf("one sum over the list: %v, %v", got, err)
+	}
+}
+
+func TestComparisonsKeepTheirMeaning(t *testing.T) {
+	data := map[string]any{"names": []any{"a", "b"}, "tags": map[string]any{"team": "web"}, "n": 1.0}
+	for expr, want := range map[string]bool{
+		"data.names == ['a', 'b']":        true,
+		"data.names != ['a', 'c']":        true,
+		"data.tags == {'team': 'web'}":    true,
+		"data.n == 1":                     true,
+		"data.n != 1.0":                   false,
+		"'a' in data.names":               true,
+		"'web-1'.matches('^web-[0-9]+$')": true,
+		"'z' in data.names":               false,
+		"'team' in data.tags":             true,
+		"'web' in data.tags":              false,
+		"data.n in [1, 2]":                true,
+	} {
+		if got, err := EvalCEL(t.Context(), expr, data); err != nil || got != want {
+			t.Errorf("%s = %v, %v; want %v", expr, got, err, want)
+		}
+	}
+	if _, err := EvalCEL(t.Context(), "1 in dyn(2)", nil); err == nil {
+		t.Error("in needs a list or a map")
 	}
 }

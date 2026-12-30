@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -52,16 +51,9 @@ func scalarText(v any) string {
 	switch v := v.(type) {
 	case nil, map[string]any, []any:
 		return ""
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64) // numeric IDs must not turn into 1e+11
 	default:
-		return strings.TrimSpace(fmt.Sprint(v))
+		return strings.TrimSpace(uploads.Text(v))
 	}
-}
-
-func number(v any) (float64, bool) {
-	f, ok := uploads.Number(v)
-	return f, ok && f-f == 0 // rejects NaN and infinities
 }
 
 func rowDay(row map[string]any) (time.Time, bool) {
@@ -84,7 +76,7 @@ func credits(row map[string]any) float64 {
 	var sum float64
 	for _, c := range list {
 		if m, ok := c.(map[string]any); ok {
-			if v, ok := number(m["amount"]); ok {
+			if v, ok := uploads.Number(m["amount"]); ok {
 				sum += v
 			}
 		}
@@ -164,11 +156,12 @@ type uploadRows struct {
 }
 
 // fromDataset normalizes an uploaded file. Rows without a usable day or cost are counted, not guessed.
-func fromDataset(ds *uploads.Dataset, costColumn string) (uploadRows, error) {
+// Reading labels is slow, so it is done only on request.
+func fromDataset(ds *uploads.Dataset, costColumn string, withLabels bool) (uploadRows, error) {
 	out := uploadRows{costColumn: strings.TrimSpace(costColumn)}
 	hasCost := func(name string) bool {
 		for _, r := range ds.Rows {
-			if _, ok := number(field(r, name)); ok {
+			if _, ok := uploads.Number(field(r, name)); ok {
 				return true
 			}
 		}
@@ -186,7 +179,7 @@ func fromDataset(ds *uploads.Dataset, costColumn string) (uploadRows, error) {
 	}
 	flat := flatLabelColumns(ds.Columns)
 	for _, r := range ds.Rows {
-		cost, okCost := number(field(r, out.costColumn))
+		cost, okCost := uploads.Number(field(r, out.costColumn))
 		day, okDay := rowDay(r)
 		if !okCost || !okDay {
 			out.skipped++
@@ -195,10 +188,14 @@ func fromDataset(ds *uploads.Dataset, costColumn string) (uploadRows, error) {
 		if out.costColumn == "cost" {
 			cost += credits(r)
 		}
+		var labels map[string]string
+		if withLabels {
+			labels = rowLabels(r, flat)
+		}
 		out.rows = append(out.rows, finops.CostRow{
 			Day: day, Cost: cost, Currency: text(r, currencyColumns), Project: text(r, projectColumns),
 			Service: text(r, serviceColumns), SKU: text(r, skuColumns), Region: text(r, regionColumns),
-			Resource: bigQueryJob.ReplaceAllString(text(r, resourceColumns), "$1/*"), ChargeType: chargeType(text(r, chargeColumns)), Labels: rowLabels(r, flat),
+			Resource: bigQueryJob.ReplaceAllString(text(r, resourceColumns), "$1/*"), ChargeType: chargeType(text(r, chargeColumns)), Labels: labels,
 		})
 	}
 	if len(out.rows) == 0 {

@@ -1,8 +1,10 @@
 package mcpserver
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -24,7 +26,7 @@ const (
 )
 
 // NewServer builds the MCP server. export is nil unless a Cloud Billing BigQuery export is configured.
-func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Server {
+func NewServer(version string, prices *pricing.Client, export *costdata.Export) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "gcp-finops-agent",
 		Version: version,
@@ -32,7 +34,6 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 		Instructions: "GCP FinOps Agent MCP server. Query live Google Cloud Billing Catalog list prices, analyze FOCUS/billing datasets, run sandboxed CEL FinOps calculations, and inspect Google Cloud WAF Cost Optimization playbooks. Destructive DELETE operations are blocked by design.",
 	})
 
-	pricingClient := pricing.NewClient(billingAPIKey)
 	uploadStore := uploads.NewStore()
 	demoDS, _ := uploadStore.Add(mcpSessionID, demodata.FocusSampleName, demodata.FocusSampleCSV)
 
@@ -74,8 +75,9 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "query_pricing_catalog",
 		Description: "Query live public Google Cloud Billing Catalog API list prices by service, keyword, region, usage type, and currency.",
+		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pricing.QueryInput) (*mcp.CallToolResult, *pricing.QueryResult, error) {
-		res, err := pricingClient.QuerySKUs(ctx, in)
+		res, err := prices.QuerySKUs(ctx, in)
 		return nil, res, err
 	})
 
@@ -89,6 +91,7 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "eval_cel",
 		Description: "Evaluate a deterministic CEL FinOps calculation or filter over JSON data.",
+		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in celArgs) (*mcp.CallToolResult, celOut, error) {
 		res, err := query.EvalJSON(ctx, in.Expression, in.DataJSON)
 		return nil, celOut{Result: res}, err
@@ -97,6 +100,7 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "query_demo_focus_billing",
 		Description: "Query the built-in synthetic GCP FOCUS 1.0 billing dataset (filter, group_by, aggregations, sort) to explore FinOps insights without live GCP credentials.",
+		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in uploads.QueryInput) (*mcp.CallToolResult, *uploads.QueryOutput, error) {
 		if demoDS == nil {
 			return nil, nil, fmt.Errorf("demo dataset unavailable")
@@ -116,6 +120,7 @@ func NewServer(version, billingAPIKey string, export *costdata.Export) *mcp.Serv
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_finops_playbook",
 		Description: "List or read embedded Google Cloud FinOps & GKE cost optimization playbooks (WAF Cost Optimization pillar).",
+		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in skillArgs) (*mcp.CallToolResult, skillOut, error) {
 		avail := skills.Names()
 		name := strings.TrimSpace(in.Name)
@@ -136,8 +141,29 @@ func RunStdio(ctx context.Context, srv *mcp.Server) error {
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 
+// HTTPHandler takes one call per request. The protocol dropped batches, and one batch could start
+// thousands of billed queries while it counts as a single request.
 func HTTPHandler(srv *mcp.Server) http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+	h := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return srv
 	}, &mcp.StreamableHTTPOptions{Stateless: true}) // no session to keep, or to share between users
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := bufio.NewReader(r.Body)
+		for {
+			c, err := body.ReadByte()
+			if err != nil || !strings.ContainsRune(" \t\r\n", rune(c)) {
+				if c == '[' {
+					http.Error(w, "send one call per request: batches are not supported", http.StatusBadRequest)
+					return
+				}
+				_ = body.UnreadByte()
+				break
+			}
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{body, r.Body}
+		h.ServeHTTP(w, r)
+	})
 }

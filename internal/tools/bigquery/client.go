@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"cloud.google.com/go/auth"
 	"cloud.google.com/go/auth/credentials"
 
 	"gcp-finops-agent/internal/policy"
@@ -38,27 +39,29 @@ var ErrTooManyRows = errors.New("query result exceeds the row cap")
 
 type TokenSource func(ctx context.Context) (string, error)
 
-// ADC reads Application Default Credentials on first use, so startup never touches them.
+// ADC reads Application Default Credentials on first use, so startup never touches them. A failed
+// lookup is tried again, so a later sign-in works without a restart.
 func ADC(scope string) TokenSource {
-	load := sync.OnceValues(func() (TokenSource, error) {
-		creds, err := credentials.DetectDefault(&credentials.DetectOptions{Scopes: []string{scope}})
-		if err != nil {
-			return nil, fmt.Errorf("find Application Default Credentials: %w", err)
-		}
-		return func(ctx context.Context) (string, error) {
-			t, err := creds.Token(ctx)
-			if err != nil {
-				return "", fmt.Errorf("get access token: %w", err)
-			}
-			return t.Value, nil
-		}, nil
-	})
+	var (
+		mu    sync.Mutex
+		creds *auth.Credentials
+	)
 	return func(ctx context.Context) (string, error) {
-		src, err := load()
-		if err != nil {
-			return "", err
+		mu.Lock()
+		if creds == nil {
+			found, err := credentials.DetectDefault(&credentials.DetectOptions{Scopes: []string{scope}})
+			if err != nil {
+				mu.Unlock()
+				return "", fmt.Errorf("find Application Default Credentials: %w", err)
+			}
+			creds = found
 		}
-		return src(ctx)
+		mu.Unlock()
+		t, err := creds.Token(ctx)
+		if err != nil {
+			return "", fmt.Errorf("get access token: %w", err)
+		}
+		return t.Value, nil
 	}
 }
 
@@ -67,7 +70,6 @@ type Client struct {
 	Project  string // project that runs and pays for the query jobs
 	Location string // optional; BigQuery infers it from the tables
 	MaxBytes int64
-	MaxRows  int
 	Token    TokenSource
 	// Transport is replaced in tests. The URL policy applies to every transport.
 	Transport http.RoundTripper
@@ -145,7 +147,8 @@ type queryResponse struct {
 	} `json:"rows"`
 }
 
-func (c *Client) Query(ctx context.Context, sql string, params []Param) (*Result, error) {
+// Query refuses a result with more than maxRows rows.
+func (c *Client) Query(ctx context.Context, sql string, params []Param, maxRows int) (*Result, error) {
 	if !ValidProjectID(c.Project) {
 		return nil, fmt.Errorf("invalid BigQuery job project %q", c.Project)
 	}
@@ -183,8 +186,8 @@ func (c *Client) Query(ctx context.Context, sql string, params []Param) (*Result
 
 	for {
 		if page.JobComplete {
-			if n, _ := strconv.Atoi(page.TotalRows); c.MaxRows > 0 && n > c.MaxRows {
-				return nil, fmt.Errorf("%w: %d rows > %d", ErrTooManyRows, n, c.MaxRows)
+			if n, _ := strconv.Atoi(page.TotalRows); n > maxRows {
+				return nil, fmt.Errorf("%w: %d rows > %d", ErrTooManyRows, n, maxRows)
 			}
 			for _, r := range page.Rows {
 				if len(r.F) != len(page.Schema.Fields) {

@@ -186,7 +186,7 @@ func labeled(resource string, cost float64, kv ...string) CostRow {
 
 func allocate(t *testing.T, key string, rows ...CostRow) AllocationResult {
 	t.Helper()
-	res, err := Allocate(rows, key, nil)
+	res, err := Allocate(rows, key)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,7 @@ func TestRunTurnCallsAnalyzer(t *testing.T) {
 	}
 	var answer strings.Builder
 	toolOK := false
-	if err := rt.RunTurn(ctx, "u", "s", "What spiked?", func(ev TurnEvent) {
+	if err := rt.RunTurn(ctx, "s", "chat", "What spiked?", func(ev TurnEvent) {
 		answer.WriteString(ev.Text)
 		if ev.Type == "tool_result" && ev.ToolName == "analyze_cost_anomalies" {
 			toolOK = ev.OK != nil && *ev.OK
@@ -83,16 +83,79 @@ func TestTurnWithoutUploadsSaysSo(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 	cfg := Config{Provider: ProviderOpenAI, Model: "m", OpenAIAPIKey: "k", OpenAIBaseURL: srv.URL + "/v1", OpenAIAPI: "chat_completions"}
-	for want, export := range map[string]*costdata.Export{"live Cloud Billing export is connected": {}, "no live billing export is configured": nil} {
+	for want, export := range map[string]*costdata.Export{"live Cloud Billing export is connected": {}, "No live billing export is configured": nil} {
 		rt, err := NewRuntime(ctx, cfg, uploads.NewStore(), nil, export)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.RunTurn(ctx, "u", "s", "Spend?", func(TurnEvent) {}); err != nil {
+		if err := rt.RunTurn(ctx, "s", "chat", "Spend?", func(TurnEvent) {}); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(request, want) {
 			t.Errorf("the model is not told %q", want)
 		}
+	}
+}
+
+func TestTwoTabsDoNotMix(t *testing.T) {
+	inTab1, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		if strings.Contains(body, "question of tab 1") && strings.Contains(body, "question of tab 2") {
+			t.Error("the model got the messages of both tabs")
+		}
+		if !strings.Contains(body, "shared.csv") {
+			t.Error("both tabs must see the uploaded file")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		delta, finish := `{"role":"assistant","content":"done"}`, "stop"
+		switch {
+		case strings.Contains(body, `"tool_call_id"`):
+		case strings.Contains(body, "question of tab 2"):
+			delta, finish = `{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"render_chart","arguments":"{\"type\":\"bar\",\"title\":\"Tab 2\",\"series_name\":\"Cost\",\"data\":[{\"name\":\"a\",\"value\":1}]}"}}]}`, "tool_calls"
+		default:
+			close(inTab1)
+			<-release
+		}
+		fmt.Fprintf(w, "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", delta, finish)
+	}))
+	defer srv.Close()
+	store := uploads.NewStore()
+	if _, err := store.Add("owner", "shared.csv", []byte("cost\n1\n")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	rt, err := NewRuntime(ctx, Config{Provider: ProviderOpenAI, Model: "m", OpenAIAPIKey: "k", OpenAIBaseURL: srv.URL + "/v1", OpenAIAPI: "chat_completions"}, store, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	charts := func(chat, prompt string) (n int, err error) {
+		err = rt.RunTurn(ctx, "owner", chat, prompt, func(ev TurnEvent) {
+			if ev.Type == "artifact" {
+				n++
+			}
+		})
+		return n, err
+	}
+	type result struct {
+		charts int
+		err    error
+	}
+	tab1 := make(chan result, 1)
+	go func() {
+		n, err := charts("tab-1", "question of tab 1")
+		tab1 <- result{n, err}
+	}()
+	<-inTab1
+	if n, err := charts("tab-2", "question of tab 2"); err != nil || n != 1 {
+		t.Errorf("tab 2: %d charts, %v", n, err)
+	}
+	if _, err := charts("tab-1", "too early"); err != ErrChatBusy {
+		t.Errorf("a busy chat took a second question: %v", err)
+	}
+	close(release)
+	if got := <-tab1; got.err != nil || got.charts != 0 {
+		t.Errorf("tab 1: %+v, want no chart of tab 2", got)
 	}
 }

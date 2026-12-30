@@ -48,7 +48,7 @@ func Breakdown(rows []CostRow, groupBy []string, start time.Time, compare bool) 
 	groups := map[string]*BreakdownGroup{}
 	var previousTotal float64
 	for _, r := range rows {
-		if !finite(r.Cost) {
+		if !Finite(r.Cost) {
 			return res, fmt.Errorf("cost on %s is not a finite number", r.Day.Format(dayLayout))
 		}
 		before := r.Day.Before(start)
@@ -107,18 +107,18 @@ func Breakdown(rows []CostRow, groupBy []string, start time.Time, compare bool) 
 		if compare {
 			g.PreviousCost, g.Change, g.ChangePct = compareCost(g.Cost, g.previous)
 		}
-		g.Cost = round2(g.Cost)
+		g.Cost = Round2(g.Cost)
 		res.Groups = append(res.Groups, g)
 	}
 	if compare {
 		res.PreviousTotal, res.Change, res.ChangePct = compareCost(res.Total, previousTotal)
 	}
-	res.Total = round2(res.Total)
+	res.Total = Round2(res.Total)
 	return res, nil
 }
 
 func compareCost(current, previous float64) (before, change, changePct *float64) {
-	p, c := round2(previous), round2(current-previous)
+	p, c := Round2(previous), Round2(current-previous)
 	if p > 0 {
 		share := pct(current-previous, previous)
 		changePct = &share

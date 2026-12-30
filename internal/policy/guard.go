@@ -23,20 +23,10 @@ var (
 	ErrSQLNotReadOnly   = errors.New("only read-only SELECT / WITH BigQuery queries are permitted")
 )
 
-// ApprovedGCPHosts enumerates the exact Google Cloud API hosts reachable by read/write tools.
-var ApprovedGCPHosts = map[string]struct{}{
-	"cloudbilling.googleapis.com":         {},
-	"billingbudgets.googleapis.com":       {},
-	"recommender.googleapis.com":          {},
-	"cloudasset.googleapis.com":           {},
-	"monitoring.googleapis.com":           {},
-	"cloudresourcemanager.googleapis.com": {},
-	"compute.googleapis.com":              {},
-	"container.googleapis.com":            {},
-	"run.googleapis.com":                  {},
-	"storageinsights.googleapis.com":      {},
-	"aiplatform.googleapis.com":           {},
-	"bigquery.googleapis.com":             {},
+// approvedHosts are the only Google Cloud hosts that the agent calls.
+var approvedHosts = map[string]struct{}{
+	"cloudbilling.googleapis.com": {},
+	bigQueryHost:                  {},
 }
 
 // ValidateReadRequest enforces deterministic host-owned rules for read-only GCP API calls.
@@ -50,21 +40,6 @@ func ValidateReadRequest(method, rawURL string) (*url.URL, error) {
 	}
 	if m != http.MethodGet {
 		return nil, fmt.Errorf("%w: %s (only GET is allowed on read endpoints)", ErrMethodNotAllowed, m)
-	}
-	return validateApprovedURL(rawURL)
-}
-
-// ValidateApprovedWriteRequest validates a human-approved non-destructive write (PATCH/PUT/POST).
-// DELETE is unconditionally blocked in code.
-func ValidateApprovedWriteRequest(method, rawURL string) (*url.URL, error) {
-	m := strings.ToUpper(strings.TrimSpace(method))
-	if m == http.MethodDelete {
-		return nil, ErrDeleteBlocked
-	}
-	switch m {
-	case http.MethodPatch, http.MethodPut, http.MethodPost:
-	default:
-		return nil, fmt.Errorf("%w: %s", ErrMethodNotAllowed, m)
 	}
 	return validateApprovedURL(rawURL)
 }
@@ -87,7 +62,7 @@ func validateApprovedURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: custom ports are forbidden", ErrUnsafeURL)
 	}
 	host := strings.ToLower(u.Hostname())
-	if _, ok := ApprovedGCPHosts[host]; !ok {
+	if _, ok := approvedHosts[host]; !ok {
 		return nil, fmt.Errorf("%w: %s", ErrHostNotAllowed, host)
 	}
 	if hasTraversalSegment(u.EscapedPath()) {

@@ -80,17 +80,6 @@ func TestValidateReadRequest(t *testing.T) {
 	}
 }
 
-func TestValidateApprovedWriteRequestBlocksDelete(t *testing.T) {
-	t.Parallel()
-
-	if _, err := ValidateApprovedWriteRequest("DELETE", "https://billingbudgets.googleapis.com/v1/x"); !errors.Is(err, ErrDeleteBlocked) {
-		t.Fatalf("expected ErrDeleteBlocked, got %v", err)
-	}
-	if _, err := ValidateApprovedWriteRequest("PATCH", "https://billingbudgets.googleapis.com/v1/billingAccounts/1/budgets/b1"); err != nil {
-		t.Fatalf("expected valid PATCH to pass, got %v", err)
-	}
-}
-
 func TestValidateReadOnlySQL(t *testing.T) {
 	t.Parallel()
 
